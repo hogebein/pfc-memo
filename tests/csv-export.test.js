@@ -13,7 +13,7 @@ setTimeout(async () => {
     const lines = captured.replace('\uFEFF', '').split('\n'); const parse = l => ev(`parseCsvLine(${JSON.stringify(l)})`);
     // ── 食事記録の表 ──
     const h1 = lines[0].split(','); t('entry table: legacy columns unchanged (prefix)', lines[0].startsWith('date,meal,name,amount,cal,p,f,c,fiber,iron,calcium,vitc,vitd,salt,fiber_soluble,fiber_insoluble,'));
-    t('entry table: net_cal + day columns appended at the end', h1.slice(-9).join() === 'net_cal,day_bmr_kcal,day_tdee_kcal,day_exercise_kcal,day_total_burn_kcal,day_intake_kcal,day_net_intake_kcal,day_balance_kcal,day_net_balance_kcal');
+    t('entry table: net_cal + day columns, then the amount_unit column last', h1.slice(-10, -1).join() === 'net_cal,day_bmr_kcal,day_tdee_kcal,day_exercise_kcal,day_total_burn_kcal,day_intake_kcal,day_net_intake_kcal,day_balance_kcal,day_net_balance_kcal' && h1[h1.length - 1] === 'amount_unit');
     const r1 = parse(lines[1]), r2 = parse(lines[2]), r3 = parse(lines[3]); const col = (row, name) => row[h1.indexOf(name)];
     t('entry net_cal = cal − fiber × 2', parseFloat(col(r1, 'net_cal')) === 100 - 3.4 * 2 && parseFloat(col(r2, 'net_cal')) === 200 - 5.7 * 2 && parseFloat(col(r3, 'net_cal')) === 252);
     t('entry rows have as many cells as headers', [r1, r2, r3].every(r => r.length === h1.length));

@@ -20,7 +20,7 @@ setTimeout(async () => {
     const base1 = () => [E(1, '朝食', 'テストご飯', 150, 240, { p: 3.75, f: 0.45, c: 52.5, fiber: 1.5 }), E(2, '昼食', 'テスト卵', 50, 75, { p: 6, f: 5, c: 0.15 })];
     // ── 別ウィンドウ・スワイプ・単位は無い ──
     setup(base1()); t('no bottom sheet / overlay', !$('amountSheet') && !w.document.querySelector('.as-panel') && typeof w.openAmountSheetForEntry === 'undefined' && typeof w.getAmountSheetMode === 'undefined');
-    t('no swipe actions', !w.document.querySelector('.sw-actions') && typeof w.bindEntrySwipe === 'undefined'); t('units feature deferred (not present)', typeof w.sanitizeUnits === 'undefined' && ev('LOCAL_DB.every(f=>f.units===undefined)') && !/単位/.test($('panel-custom').textContent));
+    t('no swipe actions', !w.document.querySelector('.sw-actions') && typeof w.bindEntrySwipe === 'undefined'); t('built-in foods carry no per-unit table (units are a per-food setting now, default g)', typeof w.sanitizeUnits === 'undefined' && ev('LOCAL_DB.every(f=>f.units===undefined)') && ev('LOCAL_DB.every(f=>unitOf(f)==="g")'));
     // ── 行の見た目（✕と✏️は大きく・離す）──
     t('row keeps ✏️ and ✕ buttons', !!row(1).querySelector('.li-right .li-edit') && !!row(1).querySelector('.li-right .li-del') && /✕/.test(row(1).querySelector('.li-del').textContent));
     t('amount pill is a tap target', !!row(1).querySelector('.amt-pill') && /150g/.test(row(1).querySelector('.amt-pill').textContent));
@@ -63,14 +63,23 @@ setTimeout(async () => {
     t('live apply persists locally', ls().find(e => e.id === 1).amount === 160); t('day totals follow the change', /256/.test($('mealBlocks').textContent));
     w.amtStep(1, -1); w.amtStep(1, -1); t('− steps down', getE(1).amount === 140);
     const stepFrom = (a, dir) => ev(`stepAmount(${a},${dir})`); t('step rules: <20 → 1, <100 → 5, ≥100 → 10 (next round number)', stepFrom(10, 1) === 11 && stepFrom(19, 1) === 20 && stepFrom(5, -1) === 4 && stepFrom(20, 1) === 25 && stepFrom(52, 1) === 55 && stepFrom(52, -1) === 50 && stepFrom(100, -1) === 95 && stepFrom(155, 1) === 160 && stepFrom(155, -1) === 150 && stepFrom(1, -1) === 1 && stepFrom(5000, 1) === 5000);
-    w.amtMul(1, 2); t('2× scales from the opening amount (not the current one)', getE(1).amount === 300 && getE(1).cal === 480); w.amtMul(1, 0.5); t('½', getE(1).amount === 75 && getE(1).cal === 120);
-    w.amtMul(1, 1); t('1× restores the exact original values (no rounding drift)', getE(1).amount === 150 && getE(1).cal === 240 && getE(1).p === 3.75 && getE(1).f === 0.45 && getE(1).c === 52.5 && getE(1).fiber === 1.5);
-    for (let i = 0; i < 7; i++) w.amtStep(1, i % 2 ? -1 : 1); w.amtMul(1, 1); t('many steps then 1× is still exact', getE(1).cal === 240 && getE(1).p === 3.75);
+    w.amtMul(1, 2); t('2× applies to the CURRENT amount (140 → 280)', getE(1).amount === 280 && getE(1).cal === 448); w.amtMul(1, 2); t('repeating 2× compounds (280 → 560 = 4× the amount before)', getE(1).amount === 560 && getE(1).cal === 896);
+    w.amtMul(1, 0.5); w.amtMul(1, 0.5); t('½ twice goes back down (560 → 280 → 140)', getE(1).amount === 140 && getE(1).cal === 224);
+    w.amtRevert(1); t('revert restores the exact original values (no rounding drift)', getE(1).amount === 150 && getE(1).cal === 240 && getE(1).p === 3.75 && getE(1).f === 0.45 && getE(1).c === 52.5 && getE(1).fiber === 1.5);
+    for (let i = 0; i < 7; i++) w.amtStep(1, i % 2 ? -1 : 1); w.amtRevert(1); t('many steps then revert is still exact', getE(1).cal === 240 && getE(1).p === 3.75);
     { const inp = strip(1).querySelector('.amt-input'); inp.value = '123.4'; inp.dispatchEvent(new w.Event('change')); t('typing a number applies it', getE(1).amount === 123.4 && getE(1).cal === 197.4 || Math.abs(getE(1).cal - 197.4) < 0.11); }
     { const inp = strip(1).querySelector('.amt-input'); inp.value = '0'; inp.dispatchEvent(new w.Event('change')); t('zero is ignored', getE(1).amount === 123.4); inp.value = 'abc'; inp.dispatchEvent(new w.Event('change')); t('non-number is ignored', getE(1).amount === 123.4); inp.value = '99999'; inp.dispatchEvent(new w.Event('change')); t('clamped to 5,000g', getE(1).amount === 5000); }
-    t('warning shown inline for a huge amount (not blocking)', !!strip(1).querySelector('.amt-warn') && getE(1).amount === 5000); w.amtMul(1, 5.4); t('×5.4 warning text', /元の量（150g）の5.4倍です/.test(strip(1).querySelector('.amt-warn').textContent) && getE(1).amount === 810);
-    w.amtMul(1, 1); t('no warning at normal amounts', !strip(1).querySelector('.amt-warn'));
+    t('warning shown inline for a huge amount (not blocking)', !!strip(1).querySelector('.amt-warn') && getE(1).amount === 5000); w.amtRevert(1); w.amtMul(1, 5.4); t('×5.4 warning text', /元の量（150g）の5.4倍です/.test(strip(1).querySelector('.amt-warn').textContent) && getE(1).amount === 810);
+    w.amtRevert(1); t('no warning at normal amounts', !strip(1).querySelector('.amt-warn'));
     w.amtMul(1, 2); t('revert link appears after a change', !!strip(1).querySelector('.amt-link[onclick^="amtRevert"]') && /元の量（150g）に戻す/.test(strip(1).textContent)); w.amtRevert(1); t('revert restores the opening amount', getE(1).amount === 150 && !strip(1).querySelector('.amt-link[onclick^="amtRevert"]'));
+    // 倍率は「いまの量」に対して累積する
+    w.amtRevert(1); for (let i = 0; i < 3; i++) w.amtMul(1, 2); t('strip: 2× pressed three times compounds to 8× (150 → 1200)', getE(1).amount === 1200 && getE(1).cal === 1920);
+    w.amtMul(1, 2); w.amtMul(1, 2); w.amtMul(1, 2); t('strip: repeated 2× stops at the 5,000g cap', getE(1).amount === 5000);
+    w.amtRevert(1); for (let i = 0; i < 5; i++) w.amtMul(1, 0.5); t('strip: ½ pressed five times stays rounded to 0.1g (150 → 4.7)', getE(1).amount === 4.7);
+    w.amtRevert(1); w.amtMul(1, 1.5); w.amtMul(1, 1.5); t('strip: 1.5× compounds (150 → 225 → 337.5)', getE(1).amount === 337.5);
+    t('strip: chips are plain actions — none is shown as "selected"', !strip(1).querySelector('.amt-chip.on'));
+    w.amtMul(1, 2); w.closeAmtStrip(); t('close after compounding: undo toast shows opening → final amount (150g → 675g)', /150g → 675gに変更しました/.test(toast().textContent)); undo(); t('undo restores the opening amount after several multiplications', getE(1).amount === 150 && getE(1).cal === 240);
+    row(1).querySelector('.amt-pill').click();
     // 閉じる: 変更があれば「元に戻す」
     w.amtMul(1, 2); w.closeAmtStrip(); t('close: strip gone, undo toast mentions the change', !strip(1) && /150g → 300gに変更しました/.test(toast().textContent) && ev('_amtOpen') === null); undo(); t('undo restores amount and values', getE(1).amount === 150 && getE(1).cal === 240 && ls().find(e => e.id === 1).amount === 150);
     toast().classList.remove('show'); row(1).querySelector('.amt-pill').click(); w.closeAmtStrip(); t('close without change: no toast', !toast().classList.contains('show')); 
@@ -79,7 +88,7 @@ setTimeout(async () => {
     t('opening another strip closes the first (keeping its change, with undo)', !strip(1) && !!strip(2) && getE(1).amount === 300 && /150g → 300g/.test(toast().textContent)); w.closeAmtStrip();
     // 材料を持つ記録（グループ）は、材料を同じ比率で
     setup([E(1, '朝食', 'グループ', 200, 300, { ingredients: [{ name: 'A', amount: 100, per: 100, cal: 100, p: 1, f: 1, c: 1 }, { name: 'B', amount: 100, per: 100, cal: 200, p: 2, f: 2, c: 2 }], group: true })]); w.openAmtStrip(1); w.amtMul(1, 0.5);
-    t('group: ingredients scaled proportionally and totals recomputed', getE(1).amount === 100 && getE(1).ingredients[0].amount === 50 && getE(1).ingredients[1].amount === 50 && getE(1).cal === 150); w.amtMul(1, 1); t('group: 1× restores', getE(1).amount === 200 && getE(1).ingredients[0].amount === 100 && getE(1).cal === 300); w.closeAmtStrip();
+    t('group: ingredients scaled proportionally and totals recomputed', getE(1).amount === 100 && getE(1).ingredients[0].amount === 50 && getE(1).ingredients[1].amount === 50 && getE(1).cal === 150); w.amtRevert(1); t('group: revert restores', getE(1).amount === 200 && getE(1).ingredients[0].amount === 100 && getE(1).cal === 300); w.closeAmtStrip();
     // 別の日に移る・削除すると閉じる
     setup(base1()); w.openAmtStrip(1); w.deleteEntry(1); t('deleting the entry closes its strip', ev('_amtOpen') === null); setup(base1()); w.openAmtStrip(1); w.changeDate(1); t('changing the day closes the strip', ev('_amtOpen') === null && !strip(1)); w.changeDate(-1);
     // ドラッグ（長押し）は量の調整エリアでは始まらない
@@ -90,9 +99,9 @@ setTimeout(async () => {
     setup(base1()); w.startEdit(1); const form = $('mealBlocks');
     t('edit form: ±, current amount, chips, no slider', !!$('eaCtl1') && !form.querySelector('input[type=range]') && $('eaCtl1').querySelectorAll('.amt-step').length === 2 && /150g/.test($('eaCur1').textContent) && [...$('eaCtl1').querySelectorAll('.amt-chip[data-m]')].length === 3);
     t('edit form: ea input still available for typing', !!$('ea1') && $('ea1').value === '150'); w.editAmtStep(1, 1); t('edit form: ＋ updates input, display and (live) the record', $('ea1').value === '160' && /160g/.test($('eaCur1').textContent) && getE(1).amount === 160 && getE(1).cal === 256);
-    w.editAmtMul(1, 2); t('edit form: 2× is relative to the opening amount', $('ea1').value === '300' && getE(1).cal === 480 && $('eaCtl1').querySelector('.amt-chip[data-m="2"]').classList.contains('on')); w.editAmtSet(1, 123.4); t('edit form: set value', $('ea1').value === '123.4');
+    w.editAmtMul(1, 2); t('edit form: 2× applies to the current amount (160 → 320)', $('ea1').value === '320' && getE(1).cal === 512); w.editAmtMul(1, 2); t('edit form: repeating 2× compounds (→ 640)', $('ea1').value === '640' && getE(1).cal === 1024 && !$('eaCtl1').querySelector('.amt-chip.on')); w.editAmtSet(1, 123.4); t('edit form: set value', $('ea1').value === '123.4');
     t('edit form: revert link is visible after a change and shows the opening amount', $('eaRev1').style.display !== 'none' && /元の量（150g）に戻す/.test($('eaRev1').textContent));
-    w.editAmtMul(1, 6); t('edit form: warning', $('eaWarn1').style.display === 'block' && /6倍/.test($('eaWarn1').textContent)); w.editAmtMul(1, 1); t('edit form: warning cleared', $('eaWarn1').style.display === 'none'); t('edit form: revert link hides again at the opening amount', $('eaRev1').style.display === 'none');
+    w.editAmtRevert(1); w.editAmtMul(1, 6); t('edit form: warning', $('eaWarn1').style.display === 'block' && /6倍/.test($('eaWarn1').textContent)); $('eaRev1').click(); t('edit form: the revert link returns to the opening amount (150)', $('ea1').value === '150' && getE(1).cal === 240); t('edit form: warning cleared', $('eaWarn1').style.display === 'none'); t('edit form: revert link hides again at the opening amount', $('eaRev1').style.display === 'none');
     $('ea1').value = '200'; $('ea1').dispatchEvent(new w.Event('input')); t('edit form: typing keeps the display in sync', /200g/.test($('eaCur1').textContent) && getE(1).amount === 200);
     w.cancelEdit(1); t('edit form: 取消 restores the original', getE(1).amount === 150 && getE(1).cal === 240);
     // 複製（✏️フォームの中）

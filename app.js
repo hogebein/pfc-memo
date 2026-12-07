@@ -495,7 +495,7 @@ function withSearchFields(f, src) {
 LOCAL_DB.forEach(f => withSearchFields(f, 'local'));
 
 // ── State ──
-let entries = [], customFoods = [], comboFoods = [], exercises = [], strengthLog = [];
+let entries = [], customFoods = [], comboFoods = [], exercises = [], strengthLog = [], moodLog = {};
 let errorLog = []; // AI操作や通信の失敗を記録する永続ログ（設定タブから閲覧・書き出しできる）
 let userWeight = 65, statsPeriod = 'today', chartMode = 'raw';
 let calChart = null, pfcChart = null, vitdStockChart = null;
@@ -535,6 +535,7 @@ try { customFoods = JSON.parse(localStorage.getItem('pfcCustomFoods')|| '[]'); }
 try { comboFoods  = JSON.parse(localStorage.getItem('pfcComboFoods') || '[]'); } catch(e) {}
 try { exercises   = JSON.parse(localStorage.getItem('pfcExercises')  || '[]'); } catch(e) {}
 try { strengthLog = JSON.parse(localStorage.getItem('pfcStrength')   || '[]'); } catch(e) {}
+try { moodLog     = JSON.parse(localStorage.getItem('pfcMood')       || '{}'); } catch(e) {}
 try { userWeight  = parseFloat(localStorage.getItem('pfcWeight') || '65'); } catch(e) {}
 try { ghToken     = localStorage.getItem('ghToken') || null; } catch(e) {}
 try { ghData      = JSON.parse(localStorage.getItem('ghData') || '{}'); } catch(e) {}
@@ -610,10 +611,10 @@ function lsSetLogged(key, value) {
 async function cloudSizeReport() {
   const enc = v => new TextEncoder().encode(JSON.stringify(v)).length, n = v => Array.isArray(v) ? v.length : Object.keys(v || {}).length;
   const gh = sanitizeGhData(ghData);
-  const parts = [['食事記録', entries, '件'], ['運動記録', exercises, '件'], ['筋トレ記録', strengthLog, '件'], ['カスタム食品', customFoods, '件'], ['複合食品', comboFoods, '件'], ['調味料ショートカット', quickSeasonings, '件'], ['プロフィール', profile, ''], ['日別の活動量', dailyActivity, '日'], ['Google Health', gh, '日'], ['AIひな形', promptTemplates, '件']]
+  const parts = [['食事記録', entries, '件'], ['運動記録', exercises, '件'], ['筋トレ記録', strengthLog, '件'], ['調子の記録', moodLog, '日'], ['カスタム食品', customFoods, '件'], ['複合食品', comboFoods, '件'], ['調味料ショートカット', quickSeasonings, '件'], ['プロフィール', profile, ''], ['日別の活動量', dailyActivity, '日'], ['Google Health', gh, '日'], ['AIひな形', promptTemplates, '件']]
     .map(([label, v, unit]) => ({ label, bytes: enc(v), count: n(v), unit })).sort((a, b) => b.bytes - a.bytes);
-  const total = enc({ entries, exercises, strengthLog, customFoods, comboFoods, quickSeasonings, profile, dailyActivity, ghData: gh, promptTemplates, updatedAt: new Date().toISOString() });
-  let z = null; try { z = total > CLOUD_ZIP_THRESHOLD ? await cloudZip(JSON.stringify({ entries, exercises, strengthLog, customFoods, comboFoods, quickSeasonings, profile, dailyActivity, ghData: gh, promptTemplates })) : null; } catch (e) {}
+  const total = enc({ entries, exercises, strengthLog, moodLog, customFoods, comboFoods, quickSeasonings, profile, dailyActivity, ghData: gh, promptTemplates, updatedAt: new Date().toISOString() });
+  let z = null; try { z = total > CLOUD_ZIP_THRESHOLD ? await cloudZip(JSON.stringify({ entries, exercises, strengthLog, moodLog, customFoods, comboFoods, quickSeasonings, profile, dailyActivity, ghData: gh, promptTemplates })) : null; } catch (e) {}
   const stored = z ? z.length : total, ratio = stored / total;
   // 直近30日の増加ペース（記録は日付つきの配列。それ以外はほぼ増えない）
   const cutoff = (() => { const d = new Date(); d.setDate(d.getDate() - 30); return toDateStr(d); })();
@@ -640,6 +641,7 @@ function saveLocal() {
   lsSetLogged('pfcEntries',     JSON.stringify(entries));
   lsSetLogged('pfcExercises',   JSON.stringify(exercises));
   lsSetLogged('pfcStrength',    JSON.stringify(strengthLog));
+  lsSetLogged('pfcMood',        JSON.stringify(moodLog));
   lsSetLogged('pfcCustomFoods', JSON.stringify(customFoods));
   lsSetLogged('pfcComboFoods',  JSON.stringify(comboFoods));
 }
@@ -713,7 +715,7 @@ async function saveToCloud() {
   try {
     const { doc, setDoc } = await fsApi();
     const ver = _cloudVer;   // この内容を送る時点の版。送信中にさらに変更があれば、完了後も未送信のまま残す
-    const payload = { entries, exercises, strengthLog, customFoods, comboFoods, quickSeasonings, profile, dailyActivity, ghData: sanitizeGhData(ghData), promptTemplates, updatedAt: new Date().toISOString() };
+    const payload = { entries, exercises, strengthLog, moodLog, customFoods, comboFoods, quickSeasonings, profile, dailyActivity, ghData: sanitizeGhData(ghData), promptTemplates, updatedAt: new Date().toISOString() };
     const json = JSON.stringify(payload), bytes = new TextEncoder().encode(json).length;
     let docObj = payload, stored = bytes;
     if (bytes > CLOUD_ZIP_THRESHOLD) {
@@ -805,6 +807,7 @@ function saveProfile() {
   if (profile.weight !== oldWeight) recordWeightLogEntry(toDateStr(new Date()), profile.weight);
   const bf = parseFloat(document.getElementById('pBF').value);
   profile.bf   = isNaN(bf) ? null : bf;
+  { const da = document.getElementById('pDefAmt'); if (da) profile.defaultAmountMode = da.value === 'serving' ? 'serving' : 'last'; }
   profile.temp = parseFloat(document.getElementById('pTemp').value) || 22;
   try { localStorage.setItem('pfcProfile', JSON.stringify(profile)); } catch(e) {}
   queueCloudSave();
@@ -914,6 +917,7 @@ function initProfile() {
   set('pHeight', profile.height);
   set('pWeight', profile.weight);
   set('pBF',     profile.bf ?? '');
+  set('pDefAmt', profile.defaultAmountMode === 'serving' ? 'serving' : 'last');
   set('pTemp',   profile.temp);
   document.querySelectorAll('#bmrFormulaToggle .toggle-btn[data-formula]').forEach(b => {
     b.classList.toggle('active', b.dataset.formula === (profile.bmrFormula || 'mifflin'));
@@ -1662,10 +1666,10 @@ function renderRecord() {
           window._editBase[e.id] = {cal:e.cal,p:e.p,f:e.f,c:e.c,fiber:e.fiber||0,fibS:fibSInputVal(e),iron:e.iron||0,calcium:e.calcium||0,vitc:e.vitc||0,vitd:e.vitd||0,salt:e.salt||0,per:e.amount,
             ingredients: (e.ingredients||[]).map(ing=>({...ing}))};
           html += `<div class="edit-form" id="editForm_${e.id}">
-            <div class="row" style="margin-bottom:5px"><div class="field" style="flex:3"><label>食品名</label><input type="text" id="en${e.id}" value="${e.name}" onchange="autoSaveEdit(${e.id})"></div><div class="field" style="flex:1.2"><label>量(g)</label><input type="number" id="ea${e.id}" value="${e.amount}" min="0.1" step="0.1" oninput="recalcEdit(${e.id});editAmtRefresh(${e.id})"></div></div>
+            <div class="row" style="margin-bottom:5px"><div class="field" style="flex:3"><label>食品名</label><input type="text" id="en${e.id}" value="${e.name}" onchange="autoSaveEdit(${e.id})"></div><div class="field" style="flex:1.2"><label>量(${unitOf(e)})</label><input type="number" id="ea${e.id}" value="${e.amount}" min="0.1" step="0.1" oninput="recalcEdit(${e.id});editAmtRefresh(${e.id})"></div></div>
             ${e.ingredients && e.ingredients.length ? `<div style="margin-bottom:8px">
               <div style="font-size:11px;color:var(--text-sub);margin-bottom:4px">構成食品の分量</div>
-              ${e.ingredients.map((ing,idx)=>`<div class="combo-ingredient"><span style="font-weight:500;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${ing.name}</span><input type="number" id="eIng${e.id}_${idx}" value="${ing.amount}" min="0" step="1" inputmode="decimal" style="width:50px;font-size:12px;padding:2px 5px;border:1px solid var(--border);border-radius:7px;background:var(--surface);color:var(--text);margin:0 6px" oninput="updateEditIngredientAmt(${e.id},${idx},this.value)"><span style="font-size:10px;color:var(--text-sub)">g</span></div>`).join('')}
+              ${e.ingredients.map((ing,idx)=>`<div class="combo-ingredient"><span style="font-weight:500;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${ing.name}</span><input type="number" id="eIng${e.id}_${idx}" value="${ing.amount}" min="0" step="any" inputmode="decimal" style="width:50px;font-size:12px;padding:2px 5px;border:1px solid var(--border);border-radius:7px;background:var(--surface);color:var(--text);margin:0 6px" oninput="updateEditIngredientAmt(${e.id},${idx},this.value)"><span style="font-size:10px;color:var(--text-sub)">${fdEsc(unitOf(ing))}</span></div>`).join('')}
               <div id="editIngTotal${e.id}" style="font-size:11px;color:var(--text-sub);margin-top:2px">合計 ${ri(e.cal)}kcal P${r1(e.p)} F${r1(e.f)} C${r1(e.c)}${e.fiber?' 繊'+r1(e.fiber)+'g':''}</div>
             </div>` : ''}
             <div class="row" style="margin-bottom:8px;gap:4px">
@@ -1688,7 +1692,7 @@ function renderRecord() {
           </div>`;
         } else {
           const isGrp = Array.isArray(e.ingredients) && e.ingredients.length > 1, open = isGrp && _grpOpen.has(e.id), stripOpen = !!(_amtOpen && _amtOpen.id === e.id);
-          html += `<div class="log-item${isGrp ? ' grp' : ''}${stripOpen ? ' amt-open' : ''}" data-eid="${e.id}"><div${isGrp ? ` onclick="toggleGroupOpen(${e.id})" style="cursor:pointer"` : ''}><div class="li-name">${isGrp ? '🗂 ' : ''}${fdEsc(e.name)}${isGrp ? ` <span class="fd-badge">${e.ingredients.length}品 ${open ? '▾' : '▸'}</span>` : ''}</div><div class="li-detail"><span class="amt-pill" onclick="event.stopPropagation();toggleAmtStrip(${e.id})" role="button" aria-label="量を変更">${fmtAmt(e.amount)}g</span>｜P${r1(e.p)} F${r1(e.f)} C${r1(e.c)}${e.fiber?'｜繊'+r1(e.fiber):''}${e.salt?'｜塩'+r2(e.salt):''}${e.vitd?'｜D'+r1(e.vitd)+'μg':''}</div></div>
+          html += `<div class="log-item${isGrp ? ' grp' : ''}${stripOpen ? ' amt-open' : ''}" data-eid="${e.id}"><div${isGrp ? ` onclick="toggleGroupOpen(${e.id})" style="cursor:pointer"` : ''}><div class="li-name">${isGrp ? '🗂 ' : ''}${fdEsc(e.name)}${isGrp ? ` <span class="fd-badge">${e.ingredients.length}品 ${open ? '▾' : '▸'}</span>` : ''}</div><div class="li-detail"><span class="amt-pill" onclick="event.stopPropagation();toggleAmtStrip(${e.id})" role="button" aria-label="量を変更">${qtyLabel(e, e.amount)}</span>${isUnitFood(e) && e.gPerUnit > 0 ? `<span style="font-size:10px;color:var(--text-sub);margin-left:3px">≈${r1(gramsOf(e, e.amount))}g</span>` : ''}｜P${r1(e.p)} F${r1(e.f)} C${r1(e.c)}${e.fiber?'｜繊'+r1(e.fiber):''}${e.salt?'｜塩'+r2(e.salt):''}${e.vitd?'｜D'+r1(e.vitd)+'μg':''}</div></div>
           <div class="li-right"><div class="li-cal">${ri(e.cal)}</div>
           <button class="btn btn-sm btn-ghost li-edit" onclick="startEdit(${e.id})" aria-label="編集">✏️</button>
           <button class="btn btn-sm btn-danger li-del" onclick="deleteEntry(${e.id})" aria-label="削除">✕</button></div>${open ? groupMembersHtml(e) : ''}${stripOpen ? amtStripHtml(e) : ''}</div>`;
@@ -1738,6 +1742,7 @@ function renderRecord() {
   document.getElementById('mealBlocks').innerHTML = html;
   restoreAddSearchAfterRender(searchBefore);
   renderExerciseItems();
+  renderMoodCard();
 }
 
 // ── Search ──
@@ -1790,7 +1795,7 @@ const SRC_LABEL = {local:'内蔵',custom:'カスタム',combo:'複合'};
 function resultItemHtml(f, i, meal, qty) {
   const cat = (f._src === 'custom' || f._src === 'combo') && f.category ? ` ・${fdEsc(f.category)}` : '';
   const qa = qty ? resolveQtyAmount(f, qty) : null;   // 量を打っている場合は、その量でのkcalを右に出す
-  return `<div class="ri" onclick="selectAddResult(${i},'${meal}',false,event)"><div><div class="ri-name">${fdEsc(f.name)}<span class="badge badge-${f._src||'local'}">${SRC_LABEL[f._src||'local']}</span></div><div class="ri-sub">${f.per}gあたり P${f.p} F${f.f} C${f.c}${f.fiber?' 繊'+f.fiber:''}${(f.aa&&f.aa.score!=null&&f.p>=3)?' <span style="color:var(--text-sub)">・P吸収スコア'+Math.round(f.aa.score*100)+'%</span>':''}${cat}</div></div><div class="ri-cal">${qa ? `<span class="ri-amt">${fdEsc(qa.label)}${qa.label.endsWith('g') ? '' : '＝' + fmtAmt(qa.amount) + 'g'}</span>${ri((f.cal || 0) * qa.amount / (f.per || 100))}kcal` : `${f.cal}kcal`}</div><button type="button" class="ri-plus" onclick="event.stopPropagation();selectAddResult(${i},'${meal}',true)" aria-label="記録して、検索を閉じずに続けて追加">＋</button></div>`;
+  return `<div class="ri" onclick="selectAddResult(${i},'${meal}',false,event)"><div><div class="ri-name">${fdEsc(f.name)}<span class="badge badge-${f._src||'local'}">${SRC_LABEL[f._src||'local']}</span></div><div class="ri-sub">${f.per}${unitOf(f)}あたり P${f.p} F${f.f} C${f.c}${f.fiber?' 繊'+f.fiber:''}${(f.aa&&f.aa.score!=null&&f.p>=3)?' <span style="color:var(--text-sub)">・P吸収スコア'+Math.round(f.aa.score*100)+'%</span>':''}${cat}</div></div><div class="ri-cal">${qa ? `<span class="ri-amt">${fdEsc(qa.label)}${qa.label.endsWith('g') ? '' : '＝' + fmtAmt(qa.amount) + 'g'}</span>${ri((f.cal || 0) * qa.amount / (f.per || 100))}kcal` : `${f.cal}kcal`}</div><button type="button" class="ri-plus" onclick="event.stopPropagation();selectAddResult(${i},'${meal}',true)" aria-label="記録して、検索を閉じずに続けて追加">＋</button></div>`;
 }
 function renderResultsFor(local, meal, qty) {
   const box=document.getElementById('addResultsBox_'+meal); if(!box) return;
@@ -1843,6 +1848,7 @@ function buildEntryFromFood(f, meal, amt) {
     time:    nowTimeStr(),
     name:    f.name,
     amount:  amt,
+    ...unitFields(f),
     cal:     r1((f.cal||0)*r),
     p:       r1((f.p||0)*r),
     f:       r1((f.f||0)*r),
@@ -1866,7 +1872,7 @@ function buildEntryFromFood(f, meal, amt) {
   if (f._src === 'combo' && Array.isArray(f.ingredients) && f.ingredients.length) {
     newEntry.ingredients = f.ingredients.map(ing => {
       const ip = ing.per || 100, ia = r1((ing.amount || ip) * r);
-      return { name: ing.name, amount: ia, per: ip, cal: ing.cal || 0, p: ing.p || 0, f: ing.f || 0, c: ing.c || 0,
+      return { name: ing.name, amount: ia, per: ip, ...unitFields(ing), cal: ing.cal || 0, p: ing.p || 0, f: ing.f || 0, c: ing.c || 0,
         ...Object.fromEntries(MICRO_KEYS.map(k => [k, ing[k] || 0])) };
     });
   }
@@ -1877,30 +1883,57 @@ function buildEntryFromFood(f, meal, amt) {
 // 検索欄に量を打った（例「ご飯150」「卵2個」）場合は、その量でそのまま記録する。
 const AMOUNT_MAX = 5000;
 const fmtAmt = v => String(Math.round((v || 0) * 10) / 10);
+// ── 単位つきの食品（重さが分からない「1貫」「1人前」など）──
+// 食品・記録・材料に unit（貫・個・皿・人前…。無い/'g'なら重さのg）を持たせ、栄養は「その単位1つあたり」で保存する。記録の量もその単位の数。
+// gPerUnit（1単位のg換算）は任意。あれば複合食品の重量に数えられ、gでの量指定（「寿司84g」）も換算できる。
+const UNIT_AMOUNT_MAX = 200;
+const UNIT_CHOICES = ['貫', '個', '皿', '人前', '杯', '切れ', '本', '枚', 'パック', '袋', '缶'];
+function unitOf(x) { const u = x && x.unit; return (typeof u === 'string' && u.trim() && u.trim() !== 'g') ? u.trim().slice(0, 6) : 'g'; }
+function isUnitFood(x) { return unitOf(x) !== 'g'; }
+function amtMaxFor(x) { return isUnitFood(x) ? UNIT_AMOUNT_MAX : AMOUNT_MAX; }
+function gramsOf(x, amount) { return isUnitFood(x) ? (x.gPerUnit > 0 ? amount * x.gPerUnit : null) : amount; }   // g換算（不明ならnull）
+function qtyLabel(x, amount) { return `${fmtAmt(amount)}${unitOf(x)}`; }
+function unitFields(x) { return isUnitFood(x) ? { unit: unitOf(x), ...(x.gPerUnit > 0 ? { gPerUnit: x.gPerUnit } : {}) } : {}; }
 // ── 履歴からの既定量・よく使う量 ──
 function foodHistory(name) { const k = normFoodName(name); return entries.filter(e => e.amount > 0 && normFoodName(e.name) === k); }
 function lastAmountFor(name) {
   let best = null; foodHistory(name).forEach(e => { if (!best || String(e.date) + String(e.time || '') >= String(best.date) + String(best.time || '')) best = e; });
-  return best ? best.amount : null;
+  if (!best) return null;
+  const raw = best.amount / (best.reg || 1);   // 同じ食品を重ねて記録して合算された記録は、1回あたりの量に戻す
+  return raw >= 0.1 && raw <= 3000 ? Math.round(raw * 10) / 10 : null;   // 極端な値（上限での丸めや入力ミス）は初期量に使わない
 }
 function recentAmountsFor(name, n = 3) {
   const m = new Map(); foodHistory(name).forEach(e => { const a = Math.round(e.amount * 10) / 10, k = String(e.date) + String(e.time || ''), cur = m.get(a) || { n: 0, last: '' }; cur.n++; if (k > cur.last) cur.last = k; m.set(a, cur); });
   return [...m.entries()].sort((x, y) => y[1].n - x[1].n || (y[1].last > x[1].last ? 1 : -1)).slice(0, n).map(x => x[0]);
 }
-// 1食分が設定されていればそれ、無ければ前回の量、それも無ければ基準量
-function defaultAmountFor(f) { if (f.serving > 0) return f.serving; const l = lastAmountFor(f.name); return l || f.per || 100; }
+// 食品を選んだときの初期量。設定「前回の量」（既定）: 前回の量 → 1食分 → 基準量 / 設定「1食分」: 1食分 → 前回の量 → 基準量
+function defaultAmountFor(f) {
+  if (isUnitFood(f)) return lastAmountFor(f.name) || f.per || 1;   // 単位つきは「前回の量 → 1単位」
+  const last = lastAmountFor(f.name), serving = f.serving > 0 ? f.serving : null;
+  return (profile.defaultAmountMode === 'serving' ? (serving || last) : (last || serving)) || f.per || 100;
+}
 // ── 検索欄の量指定「ご飯150」「卵2個」「納豆 1パック」──
-const QTY_RE = /^(.*?)[\s　]*([0-9]+(?:\.[0-9]+)?)[\s　]*(kg|g|ml|cc|グラム|個|こ|枚|杯|本|パック|切れ|切|丁|玉|袋|缶|人前|食|粒|房|膳|尾|皿|カップ|大さじ|小さじ)?$/i;
+const QTY_BASE_UNITS = ['kg', 'g', 'ml', 'cc', 'グラム', '個', 'こ', '枚', '杯', '本', 'パック', '切れ', '切', '丁', '玉', '袋', '缶', '人前', '食', '粒', '房', '膳', '尾', '皿', '貫', 'カップ', '大さじ', '小さじ'];
+function qtyRegex() {   // 登録済みの単位つき食品の単位（「ロール」など自由入力のもの）も検索欄で使えるようにする
+  const extra = [...new Set([...customFoods, ...comboFoods].map(unitOf).filter(u => u !== 'g' && !QTY_BASE_UNITS.includes(u)))].map(u => u.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return new RegExp('^(.*?)[\\s　]*([0-9]+(?:\\.[0-9]+)?)[\\s　]*(' + QTY_BASE_UNITS.concat(extra).join('|') + ')?$', 'i');
+}
 function parseQtyQuery(q) {
-  const n = String(q || '').normalize('NFKC').trim(), m = QTY_RE.exec(n);
+  const n = String(q || '').normalize('NFKC').trim(), m = qtyRegex().exec(n);
   if (!m || !m[1].trim()) return null;
   return { q: m[1].trim(), num: parseFloat(m[2]), unit: (m[3] || '').toLowerCase() };
 }
 const UNIT_ALIASES = { 'こ': '個', '切': '切れ', 'グラム': 'g' };
-const COUNT_UNITS = ['個', '枚', '杯', '本', 'パック', '切れ', '人前', '食', '皿', '膳', '袋', '缶', '丁', '玉', '尾'];
+const COUNT_UNITS = ['貫', '個', '枚', '杯', '本', 'パック', '切れ', '人前', '食', '皿', '膳', '袋', '缶', '丁', '玉', '尾'];
 function resolveQtyAmount(f, qty) {
   const n = qty.num; if (!(n > 0)) return null;
   const u = UNIT_ALIASES[qty.unit] || qty.unit;
+  if (isUnitFood(f)) {   // 単位つきの食品: 同じ単位（数だけでも可）はそのまま、gで打ったときは1単位のg換算があれば換算する
+    const fu = unitOf(f), okU = (a, label) => (a > 0 && a <= UNIT_AMOUNT_MAX) ? { amount: Math.round(a * 10) / 10, label } : null;
+    if (u === '' || u === fu) return okU(n, `${fmtAmt(n)}${fu}`);
+    if (u === 'g' && f.gPerUnit > 0) return okU(n / f.gPerUnit, `${fmtAmt(n)}g（約${fmtAmt(n / f.gPerUnit)}${fu}）`);
+    return null;
+  }
   const ok = (amount, label) => (amount > 0 && amount <= AMOUNT_MAX) ? { amount: Math.round(amount * 10) / 10, label } : null;
   const dens = (((f && f.density) > 0 ? f.density : getFoodDensity(f.name)) || 1);
   if (u === '' || u === 'g') return ok(n, `${fmtAmt(n)}g`);
@@ -1932,7 +1965,7 @@ function registerFoodEntry(f, meal, amt, keep) {
 }
 function registerFromSelection(f, meal, amt, offerChange, note, keep) {
   const { entry, merged, snap } = registerFoodEntry(f, meal, amt, keep);
-  const msg = (merged ? `✅「${fdEsc(f.name)}」を合算しました（+${fmtAmt(amt)}g）` : `✅「${fdEsc(f.name)}」${fmtAmt(amt)}g を記録しました`) + (note ? `<br><small>${note}</small>` : '');
+  const msg = (merged ? `✅「${fdEsc(f.name)}」を合算しました（+${qtyLabel(f, amt)}）` : `✅「${fdEsc(f.name)}」${qtyLabel(f, amt)} を記録しました`) + (note ? `<br><small>${note}</small>` : '');
   const acts = []; if (offerChange) acts.push({ label: '量を変更', fn: () => openAmtStrip(entry.id) });
   acts.push({ label: '元に戻す', fn: () => { entries = snap; save(); renderRecord(); renderCalendar(); } });
   showActionToast(msg, acts, 7000);
@@ -1955,15 +1988,15 @@ function selectAddResult(i, meal, keepOpen, ev) {
 // ══ 量の調整（記録の行の中で完結する。別ウィンドウは使わない）══
 // 行の量の表示（青いピル）をタップすると、その行の下に「−／数字／＋」と、倍率・前回の量のボタンが開く。変更はその場で反映され、閉じるときに「元に戻す」が出る
 const amountStep = a => a < 20 ? 1 : a < 100 ? 5 : 10;   // 量が大きいほど刻みを大きく（ボタンは＋/−の2つだけ）
-function clampAmt(v) { const n = parseFloat(v); return isFinite(n) ? Math.min(AMOUNT_MAX, Math.max(0, Math.round(n * 10) / 10)) : 0; }
-function stepAmount(a, dir) {   // 次のきりのよい値（5の倍数・10の倍数）へ
-  const EPS = 1e-9, st = amountStep(dir > 0 ? a : Math.max(a - 0.1, 0));
-  return clampAmt(Math.max(1, dir > 0 ? Math.floor(a / st + EPS) * st + st : Math.ceil(a / st - EPS) * st - st));
+function clampAmt(v, x) { const n = parseFloat(v); return isFinite(n) ? Math.min(amtMaxFor(x), Math.max(0, Math.round(n * 10) / 10)) : 0; }
+function stepAmount(a, dir, x) {   // 次のきりのよい値（5の倍数・10の倍数。単位つきは0.5刻み・10以上は1刻み）へ
+  const EPS = 1e-9, u = isUnitFood(x), b = dir > 0 ? a : Math.max(a - 0.1, 0), st = u ? (b < 10 ? 0.5 : 1) : amountStep(b);
+  return clampAmt(Math.max(u ? 0.5 : 1, dir > 0 ? Math.floor(a / st + EPS) * st + st : Math.ceil(a / st - EPS) * st - st), x);
 }
-function amountWarning(amount, base, cal) {   // 打ち間違い（小数点の位置など）に気づけるよう、極端な量を知らせる（確定をブロックはしない）
-  const ratio = base > 0 ? amount / base : 1;
-  if (amount >= AMOUNT_MAX) return `${AMOUNT_MAX.toLocaleString()}gが上限です`;
-  if (ratio >= 5 && amount >= 50) return `元の量（${fmtAmt(base)}g）の${fmtAmt(ratio)}倍です`;
+function amountWarning(amount, base, cal, x) {   // 打ち間違い（小数点の位置など）に気づけるよう、極端な量を知らせる（確定をブロックはしない）
+  const ratio = base > 0 ? amount / base : 1, u = unitOf(x), mx = amtMaxFor(x);
+  if (amount >= mx) return `${mx.toLocaleString()}${u}が上限です`;
+  if (ratio >= 5 && amount >= (isUnitFood(x) ? 5 : 50)) return `元の量（${fmtAmt(base)}${u}）の${fmtAmt(ratio)}倍です`;
   if (cal >= 1500) return `${ri(cal)}kcalは1品としては多めです`;
   return null;
 }
@@ -1973,7 +2006,8 @@ let _amtOpen = null;   // 量の調整を開いている記録 {id, snap(開い�
 function scaleEntryFromSnap(e, snap, amt) {   // 開いた時点の値から比例配分する（何度変えても丸め誤差が溜まらない）
   if (Math.abs(amt - snap.amount) < 1e-9) { Object.assign(e, JSON.parse(JSON.stringify(snap))); return; }   // 元の量に戻すときは、開いた時点の値をそのまま復元する
   const k = amt / (snap.amount || amt);
-  if (Array.isArray(snap.ingredients) && snap.ingredients.length) { e.ingredients = snap.ingredients.map(i => ({ ...i, amount: Math.round(i.amount * k * 10) / 10 })); recomputeEntryFromIngredients(e); }
+  if (Array.isArray(snap.ingredients) && snap.ingredients.length) { e.ingredients = snap.ingredients.map(i => ({ ...i, amount: Math.round(i.amount * k * 10) / 10 })); recomputeEntryFromIngredients(e);
+    if (isUnitFood(snap)) { e.amount = Math.round(amt * 10) / 10; Object.assign(e, unitFields(snap)); } }   // 「1人前」など単位つきの記録は、数量そのものを掛ける（材料の重さの合計にはしない）
   else {
     e.cal = r1(snap.cal * k); e.p = r1(snap.p * k); e.f = r1(snap.f * k); e.c = r1(snap.c * k);
     MICRO_KEYS.forEach(key => { if (snap[key]) e[key] = microRound(key, snap[key] * k); });
@@ -1992,7 +2026,7 @@ function closeAmtStrip(render = true) {
   const e = entries.find(x => x.id === o.id);
   if (render) { renderRecord(); renderCalendar(); }
   if (e && Math.abs((e.amount || 0) - (o.snap.amount || 0)) > 1e-9) {
-    showUndoToast(`「${fdEsc(e.name)}」の量を${fmtAmt(o.snap.amount)}g → ${fmtAmt(e.amount)}gに変更しました`, () => { entries = entries.map(x => x.id === o.id ? o.snap : x); save(); renderRecord(); renderCalendar(); });
+    showUndoToast(`「${fdEsc(e.name)}」の量を${fmtAmt(o.snap.amount)}${unitOf(e)} → ${fmtAmt(e.amount)}${unitOf(e)}に変更しました`, () => { entries = entries.map(x => x.id === o.id ? o.snap : x); save(); renderRecord(); renderCalendar(); });
   }
 }
 function toggleAmtStrip(id) { if (_amtOpen && _amtOpen.id === id) closeAmtStrip(); else openAmtStrip(id); }
@@ -2000,42 +2034,43 @@ function amtApply(id, amt) {
   const e = entries.find(x => x.id === id); if (!e || !_amtOpen || _amtOpen.id !== id) return;
   scaleEntryFromSnap(e, _amtOpen.snap, amt); save(); renderRecord(); renderCalendar();
 }
-function amtSet(id, v) { const a = clampAmt(v); if (!(a > 0)) { renderRecord(); return; } amtApply(id, a); }
-function amtStep(id, dir) { const e = entries.find(x => x.id === id); if (e) amtApply(id, stepAmount(e.amount, dir)); }
-function amtMul(id, m) { if (_amtOpen && _amtOpen.id === id) amtApply(id, clampAmt(_amtOpen.snap.amount * m)); }
+function amtSet(id, v) { const a = clampAmt(v, entries.find(x => x.id === id)); if (!(a > 0)) { renderRecord(); return; } amtApply(id, a); }
+function amtStep(id, dir) { const e = entries.find(x => x.id === id); if (e) amtApply(id, stepAmount(e.amount, dir, e)); }
+// 倍率は「いまの量」に掛ける（×2を続けて押すと2→4→8…と増える）。元の量に戻すのは「↩ 元の量に戻す」（amtRevert）
+function amtMul(id, m) { const e = entries.find(x => x.id === id); if (e && _amtOpen && _amtOpen.id === id) amtApply(id, clampAmt(e.amount * m, e)); }
 function amtRevert(id) { if (_amtOpen && _amtOpen.id === id) amtApply(id, _amtOpen.snap.amount); }
 function amtChipsHtml(cur, base, name, mulCall, setCall) {   // mulCall(m) / setCall(a): onclick に入れる呼び出しの文字列を返す関数
   const recent = recentAmountsFor(name).filter(a => a !== cur).slice(0, 3);
-  return `<div class="amt-chips"><div class="amt-row">${AMT_MULTS.map(([m, l]) => `<button type="button" class="amt-chip${Math.round(base * m * 10) / 10 === cur ? ' on' : ''}" data-m="${m}" onclick="${mulCall(m)}">${l}</button>`).join('')}</div>`
+  return `<div class="amt-chips"><div class="amt-row">${AMT_MULTS.map(([m, l]) => `<button type="button" class="amt-chip" data-m="${m}" onclick="${mulCall(m)}">${l}</button>`).join('')}</div>`
     + (recent.length ? `<div class="amt-row"><span class="amt-lbl">前回</span>${recent.map(a => `<button type="button" class="amt-chip" onclick="${setCall(a)}">${fmtAmt(a)}</button>`).join('')}</div>` : '') + `</div>`;
 }
 function amtStripHtml(e) {
-  const base = _amtOpen.snap.amount, cur = e.amount, warn = amountWarning(cur, base, e.cal), changed = Math.abs(cur - base) > 1e-9;
+  const base = _amtOpen.snap.amount, cur = e.amount, warn = amountWarning(cur, base, e.cal, e), changed = Math.abs(cur - base) > 1e-9;
   return `<div class="amt-strip" onclick="event.stopPropagation()">
-    <div class="amt-line"><button type="button" class="amt-step" onclick="amtStep(${e.id},-1)" aria-label="減らす">−</button><input type="number" class="amt-input" inputmode="decimal" step="0.1" min="0.1" value="${fmtAmt(cur)}" onfocus="this.select()" onchange="amtSet(${e.id},this.value)" onkeydown="if(event.key==='Enter')this.blur()" aria-label="量(g)"><span class="amt-g">g</span><button type="button" class="amt-step" onclick="amtStep(${e.id},1)" aria-label="増やす">＋</button></div>
+    <div class="amt-line"><button type="button" class="amt-step" onclick="amtStep(${e.id},-1)" aria-label="減らす">−</button><input type="number" class="amt-input" inputmode="decimal" step="0.1" min="0.1" value="${fmtAmt(cur)}" onfocus="this.select()" onchange="amtSet(${e.id},this.value)" onkeydown="if(event.key==='Enter')this.blur()" aria-label="量(${unitOf(e)})"><span class="amt-g">${unitOf(e)}</span><button type="button" class="amt-step" onclick="amtStep(${e.id},1)" aria-label="増やす">＋</button></div>
     ${amtChipsHtml(cur, base, e.name, m => `amtMul(${e.id},${m})`, a => `amtSet(${e.id},${a})`)}
     ${warn ? `<div class="amt-warn">⚠ ${warn}</div>` : ''}
-    <div class="amt-foot">${changed ? `<button type="button" class="amt-link" onclick="amtRevert(${e.id})">↩ 元の量（${fmtAmt(base)}g）に戻す</button>` : '<span></span>'}<button type="button" class="amt-link" onclick="closeAmtStrip()">閉じる</button></div></div>`;
+    <div class="amt-foot">${changed ? `<button type="button" class="amt-link" onclick="amtRevert(${e.id})">↩ 元の量（${fmtAmt(base)}${unitOf(e)}）に戻す</button>` : '<span></span>'}<button type="button" class="amt-link" onclick="closeAmtStrip()">閉じる</button></div></div>`;
 }
 // ✏️の編集フォーム内の量の調整（フォームの「量(g)」欄を、同じ操作で動かす）
 function editAmtBase(id) { return (window._editOriginal && window._editOriginal[id]) ? window._editOriginal[id].amount : ((window._editBase && window._editBase[id]) ? window._editBase[id].per : 0); }
-function editAmtSet(id, v) { const el = document.getElementById('ea' + id); if (!el) return; el.value = fmtAmt(clampAmt(v)); recalcEdit(id); editAmtRefresh(id); }
-function editAmtStep(id, dir) { const el = document.getElementById('ea' + id); if (el) editAmtSet(id, stepAmount(parseFloat(el.value) || 0, dir)); }
-function editAmtMul(id, m) { editAmtSet(id, editAmtBase(id) * m); }
+function editAmtSet(id, v) { const el = document.getElementById('ea' + id); if (!el) return; el.value = fmtAmt(clampAmt(v, entries.find(x => x.id === id))); recalcEdit(id); editAmtRefresh(id); }
+function editAmtStep(id, dir) { const el = document.getElementById('ea' + id); if (el) editAmtSet(id, stepAmount(parseFloat(el.value) || 0, dir, entries.find(x => x.id === id))); }
+function editAmtMul(id, m) { const el = document.getElementById('ea' + id); if (el) editAmtSet(id, (parseFloat(el.value) || 0) * m); }   // いまの量に掛ける
+function editAmtRevert(id) { editAmtSet(id, editAmtBase(id)); }
 function editAmtRefresh(id) {
   const el = document.getElementById('ea' + id); if (!el) return;
   const cur = parseFloat(el.value) || 0, base = editAmtBase(id), e = entries.find(x => x.id === id);
-  const cu = document.getElementById('eaCur' + id); if (cu) cu.textContent = fmtAmt(cur) + 'g';
-  const w = document.getElementById('eaWarn' + id), msg = amountWarning(cur, base, e ? e.cal : 0); if (w) { w.style.display = msg ? 'block' : 'none'; w.textContent = msg ? '⚠ ' + msg : ''; }
-  document.querySelectorAll(`#eaCtl${id} .amt-chip[data-m]`).forEach(b => b.classList.toggle('on', Math.round(base * Number(b.dataset.m) * 10) / 10 === cur));
-  const rv = document.getElementById('eaRev' + id); if (rv) { rv.style.display = Math.abs(cur - base) > 1e-9 ? '' : 'none'; rv.textContent = `↩ 元の量（${fmtAmt(base)}g）に戻す`; }
+  const cu = document.getElementById('eaCur' + id); if (cu) cu.textContent = fmtAmt(cur) + unitOf(e);
+  const w = document.getElementById('eaWarn' + id), msg = amountWarning(cur, base, e ? e.cal : 0, e); if (w) { w.style.display = msg ? 'block' : 'none'; w.textContent = msg ? '⚠ ' + msg : ''; }
+  const rv = document.getElementById('eaRev' + id); if (rv) { rv.style.display = Math.abs(cur - base) > 1e-9 ? '' : 'none'; rv.textContent = `↩ 元の量（${fmtAmt(base)}${unitOf(e)}）に戻す`; }
 }
 function editAmtControlsHtml(e) {
   const base = editAmtBase(e.id) || e.amount;
-  return `<div class="amt-form" id="eaCtl${e.id}"><div class="amt-line"><button type="button" class="amt-step" onclick="editAmtStep(${e.id},-1)" aria-label="減らす">−</button><span class="amt-cur" id="eaCur${e.id}">${fmtAmt(e.amount)}g</span><button type="button" class="amt-step" onclick="editAmtStep(${e.id},1)" aria-label="増やす">＋</button></div>
+  return `<div class="amt-form" id="eaCtl${e.id}"><div class="amt-line"><button type="button" class="amt-step" onclick="editAmtStep(${e.id},-1)" aria-label="減らす">−</button><span class="amt-cur" id="eaCur${e.id}">${fmtAmt(e.amount)}${unitOf(e)}</span><button type="button" class="amt-step" onclick="editAmtStep(${e.id},1)" aria-label="増やす">＋</button></div>
     ${amtChipsHtml(e.amount, base, e.name, m => `editAmtMul(${e.id},${m})`, a => `editAmtSet(${e.id},${a})`)}
     <div class="amt-warn" id="eaWarn${e.id}" style="display:none"></div>
-    <div class="amt-foot"><button type="button" class="amt-link" id="eaRev${e.id}" style="display:none" onclick="editAmtMul(${e.id},1)">↩ 元の量（${fmtAmt(base)}g）に戻す</button></div></div>`;
+    <div class="amt-foot"><button type="button" class="amt-link" id="eaRev${e.id}" style="display:none" onclick="editAmtRevert(${e.id})">↩ 元の量（${fmtAmt(base)}${unitOf(e)}）に戻す</button></div></div>`;
 }
 function duplicateEntry(id) {
   const idx = entries.findIndex(e => e.id === id); if (idx < 0) return;
@@ -2050,7 +2085,7 @@ function duplicateEntry(id) {
 // 記録の各材料は「per グラムあたりの値」で持つ（comboScaled で実量に換算）。単品の記録は per = 量 ・値はそのまま。
 function ingredientFromEntry(e) {
   const c = { ...e }; materializeFiberSplit(c);   // 過去の記録も食物繊維の内訳を補完してから持つ
-  return { name: e.name, amount: e.amount, per: e.amount || 100, cal: c.cal || 0, p: c.p || 0, f: c.f || 0, c: c.c || 0, ...Object.fromEntries(MICRO_KEYS.map(k => [k, c[k] || 0])) };
+  return { name: e.name, amount: e.amount, per: e.amount || 100, ...unitFields(e), cal: c.cal || 0, p: c.p || 0, f: c.f || 0, c: c.c || 0, ...Object.fromEntries(MICRO_KEYS.map(k => [k, c[k] || 0])) };
 }
 function entryIngredients(e) { return (Array.isArray(e.ingredients) && e.ingredients.length) ? e.ingredients.map(i => ({ ...i })) : [ingredientFromEntry(e)]; }
 function autoGroupName(ings) {
@@ -2060,21 +2095,31 @@ function autoGroupName(ings) {
 }
 function recomputeEntryFromIngredients(e) {
   const tot = comboTotals(e.ingredients.map(ing => comboScaled(ing, ing.amount)));
-  e.amount = r1(e.ingredients.reduce((a, ing) => a + (ing.amount || 0), 0));
+  const cw = comboWeight(e.ingredients);   // 重さが全て分かればg、不明な材料があれば「1人前」の単位つき記録にする
+  if (cw.unknown.length) { e.amount = 1; e.unit = '人前'; delete e.gPerUnit; } else { e.amount = r1(cw.grams); delete e.unit; delete e.gPerUnit; }
   e.cal = r1(tot.cal); e.p = r1(tot.p); e.f = r1(tot.f); e.c = r1(tot.c);
   MICRO_KEYS.forEach(k => { e[k] = microRound(k, tot[k]); });
   e.digest = 'mixed'; delete e.fa; delete e.aa; enrichFoodProfile(e);
   return e;
 }
+// 複合食品の重量: 重さ(g)が分かる材料だけ足し、1単位のg換算がない単位つきの材料があれば「不明」にする
+function comboWeight(ings) {
+  let g = 0; const unknown = [];
+  (ings || []).forEach(ing => { const x = gramsOf(ing, Math.max(0, ing.amount || 0)); if (x == null) unknown.push(ing.name); else g += x; });
+  return { grams: g, unknown };
+}
+// 重さが全て分かれば従来どおり（作った総重量(g)を基準量・1食分に）。不明なら「1人前あたり」の単位つき食品として保存する
+function comboBasis(ings) {
+  const w = comboWeight(ings); return w.unknown.length ? { per: 1, unit: '人前' } : { per: r1(w.grams), serving: r1(w.grams) };
+}
 // 材料のリストから複合食品を組み立てる（記録のグループ・記録の選択のどちらからも使う）
 function buildComboFromIngredients(ings, name, category) {
   const tot = comboTotals(ings.map(ing => comboScaled(ing, ing.amount)));
-  const totalAmt = ings.reduce((a, ing) => a + Math.max(0, ing.amount || 0), 0);
   const cat = sanitizeCategory(category) || guessFoodCategory(name);
   // 100gあたりに正規化せず、材料の総重量を基準量(per)にする（手動の複合食品登録と同じ方式）
   return {
     id: Date.now() + Math.random(),
-    name, ...(cat ? { category: cat } : {}), per: r1(totalAmt), serving: r1(totalAmt),
+    name, ...(cat ? { category: cat } : {}), ...comboBasis(ings),
     cal: r1(tot.cal), p: r1(tot.p), f: r1(tot.f), c: r1(tot.c),
     ...Object.fromEntries(MICRO_KEYS.map(k => [k, microRound(k, tot[k])])),
     ingredients: ings.map(ing => ({ ...ing })),
@@ -2110,7 +2155,7 @@ function ungroupEntry(id) {
   const snap = JSON.parse(JSON.stringify(entries));
   const parts = g.ingredients.map((ing, i) => {
     const sc = comboScaled(ing, ing.amount);
-    const e = { id: Date.now() + Math.random() + i, date: g.date, meal: g.meal, time: g.time, name: ing.name, amount: r1(ing.amount),
+    const e = { id: Date.now() + Math.random() + i, date: g.date, meal: g.meal, time: g.time, name: ing.name, amount: r1(ing.amount), ...unitFields(ing),
       cal: r1(sc._cal), p: r1(sc._p), f: r1(sc._f), c: r1(sc._c), ...Object.fromEntries(MICRO_KEYS.map(k => [k, microRound(k, sc['_' + k] || 0)])) };   // comboScaled は値を「_cal」のように _ 付きのキーで返す
     e.digest = classifyDigestCategory(e.name, e.p); enrichFoodProfile(e); return e;
   });
@@ -2134,7 +2179,7 @@ const _grpOpen = new Set();
 function toggleGroupOpen(id) { if (_grpOpen.has(id)) _grpOpen.delete(id); else _grpOpen.add(id); renderRecord(); }
 function groupMembersHtml(e) {
   return `<div class="grp-members" onclick="event.stopPropagation()">
-    ${e.ingredients.map(ing => { const sc = comboScaled(ing, ing.amount); return `<div class="grp-m"><span>${fdEsc(ing.name)}</span><span>${r1(ing.amount)}g ・${ri(sc._cal)}kcal</span></div>`; }).join('')}
+    ${e.ingredients.map(ing => { const sc = comboScaled(ing, ing.amount); return `<div class="grp-m"><span>${fdEsc(ing.name)}</span><span>${r1(ing.amount)}${unitOf(ing)} ・${ri(sc._cal)}kcal</span></div>`; }).join('')}
     <div class="row" style="margin:8px 0 6px"><div class="field" style="flex:2"><input type="text" id="grpName_${e.id}" value="${fdEsc(e.name)}" placeholder="複合食品名" autocomplete="off"></div><div class="field" style="flex:1.2"><input type="text" id="grpCat_${e.id}" list="foodCatList" value="${fdEsc(e.category || '')}" placeholder="カテゴリ" autocomplete="off"></div></div>
     <div id="grpMsg_${e.id}" class="status-msg status-err" style="margin-bottom:4px"></div>
     <div class="grp-actions"><button class="btn btn-primary btn-sm" onclick="registerGroupAsCombo(${e.id})">複合食品として登録</button><button class="btn btn-sm" onclick="ungroupEntry(${e.id})">グループ解除</button></div>
@@ -2286,7 +2331,7 @@ function onQsSearch(q) {
   if (!q.trim()) { box.style.display = 'none'; return; }
   const local = localSearch(q);
   box.innerHTML = local.length
-    ? local.map((f,i) => `<div class="ri" onclick="pickQsSeasoning(${i})"><div><div class="ri-name">${f.name}<span class="badge badge-${f._src||'local'}">${SRC_LABEL[f._src||'local']}</span></div><div class="ri-sub">${f.serving||f.per}gで登録されます</div></div><div class="ri-cal">${f.cal}kcal</div></div>`).join('')
+    ? local.map((f,i) => `<div class="ri" onclick="pickQsSeasoning(${i})"><div><div class="ri-name">${f.name}<span class="badge badge-${f._src||'local'}">${SRC_LABEL[f._src||'local']}</span></div><div class="ri-sub">${qtyLabel(f, defaultAmountFor(f))}で登録されます</div></div><div class="ri-cal">${f.cal}kcal</div></div>`).join('')
     : `<div class="no-result">見つかりませんでした</div>`;
   box._local = local;
   box.style.display = 'block';
@@ -2578,7 +2623,7 @@ function findDuplicateEntry(date, meal, name, excludeId) {
   ) || null;
 }
 function addOrMergeEntry(newEntry, excludeId) {
-  const dup = findDuplicateEntry(newEntry.date, newEntry.meal, newEntry.name, excludeId);
+  const dup0 = findDuplicateEntry(newEntry.date, newEntry.meal, newEntry.name, excludeId), dup = (dup0 && unitOf(dup0) === unitOf(newEntry)) ? dup0 : null;   // 単位が違う同名の記録は合算しない
   if (dup) {
     dup.amount  = r1((dup.amount  || 0) + (newEntry.amount  || 0));
     dup.cal     = r1((dup.cal     || 0) + (newEntry.cal     || 0));
@@ -2594,6 +2639,7 @@ function addOrMergeEntry(newEntry, excludeId) {
     if (!dup.digest && newEntry.digest) dup.digest = newEntry.digest;
     // 複合食品の内訳(ingredients)は、同じ食品を同じ食事に重ねて記録した場合も失われないよう連結する
     if (newEntry.ingredients) dup.ingredients = (dup.ingredients || []).concat(newEntry.ingredients);
+    dup.reg = (dup.reg || 1) + (newEntry.reg || 1);   // 何回の登録を合算した記録か（「前回の量」を1回あたりに戻すため）
     return { entry: dup, merged: true };
   }
   entries.push(newEntry);
@@ -2741,8 +2787,7 @@ function updateEditIngredientAmt(id, idx, val) {
   if (isNaN(amt) || amt < 0) return; // 空欄・入力途中は無視
   e.ingredients[idx] = { ...e.ingredients[idx], amount: amt };
   const tot = comboTotals(e.ingredients.map(ing => comboScaled(ing, ing.amount)));
-  const totalAmt = e.ingredients.reduce((a, ing) => a + (ing.amount || 0), 0);
-  e.amount = r1(totalAmt);
+  { const cw = comboWeight(e.ingredients); if (!isUnitFood(e) && !cw.unknown.length) e.amount = r1(cw.grams); }   // 単位つき（1人前など）の記録は、材料の量を変えても数量(1人前)は変えない
   e.cal = r1(tot.cal); e.p = r1(tot.p); e.f = r1(tot.f); e.c = r1(tot.c);
   MICRO_KEYS.forEach(k => { e[k] = microRound(k, tot[k]); });
 
@@ -3253,6 +3298,125 @@ function renderGlycogenEval() {
       ・誤差範囲は、貯蔵容量・摂取量・消費量・運動の影響の大きさ・開始時の貯蔵量などの不確かさを振って多数回計算した10〜90%の幅です。<b>統計的な信頼区間ではなく、実測（筋生検）の代わりにもなりません。</b>各係数（吸収速度、糖質酸化の割合、回復速度、分布の幅）は本アプリの仮定です。</div></details>`;
 }
 
+// ── 調子の記録（朝・夜）と、食事・生活との関連の分析 ──
+// 記録: moodLog[日付] = { am: {sleepQ,wake,body,mood,appetite,stool}, pm: {overall,...,tags:[症状], ctx:[状況], memo} }（すべて任意・1タップ。5段階は高いほど良い向き）
+// 分析: mood-model.js（当日の摂取→夜の調子、前日の摂取→翌朝の調子 を対にして順位相関＋FDR補正）。結果は「仮説」として出す。
+let _moodOpen = { am: false, pm: false }, _moodAutoOpened = false, _moodCache = { key: '', res: null };
+function saveMood() { lsSetLogged('pfcMood', JSON.stringify(moodLog)); queueCloudSave(); }
+function moodSlotObj(slot, create) {
+  let d = moodLog[currentDate]; if (!d) { if (!create) return null; d = moodLog[currentDate] = {}; }
+  let s = d[slot]; if (!s) { if (!create) return null; s = d[slot] = {}; } return s;
+}
+function moodCleanup() {   // 空になった記録は残さない
+  const d = moodLog[currentDate]; if (!d) return;
+  ['am', 'pm'].forEach(sl => { const s = d[sl]; if (s && !Object.keys(s).some(k => { const v = s[k]; return Array.isArray(v) ? v.length : (v !== '' && v != null); })) delete d[sl]; });
+  if (!d.am && !d.pm) delete moodLog[currentDate];
+}
+function moodSet(slot, key, val) {   // 同じ値をもう一度タップすると取り消し
+  const s = moodSlotObj(slot, true);
+  if (val === '' || val == null || s[key] === val) delete s[key]; else s[key] = val;
+  moodCleanup(); saveMood(); renderMoodCard();
+}
+function moodToggle(slot, field, tag) {   // field: 'tags'(症状) / 'ctx'(状況)
+  const s = moodSlotObj(slot, true), a = s[field] || (s[field] = []), i = a.indexOf(tag);
+  if (i >= 0) a.splice(i, 1); else a.push(tag);
+  moodCleanup(); saveMood(); renderMoodCard();
+}
+function moodMemo(val) {   // 入力中は再描画しない（フォーカスが外れるため）
+  const s = moodSlotObj('pm', true); if (val.trim()) s.memo = val; else delete s.memo;
+  moodCleanup(); lsSetLogged('pfcMood', JSON.stringify(moodLog)); queueCloudSaveSoon();
+}
+function moodChips(slot, it, cur) {
+  return `<div class="mood-row"><div class="mood-l">${it.label}<small>${it.lo}←→${it.hi}</small></div><div class="mood-chips">${[1, 2, 3, 4, 5].map(v => `<button type="button" class="mood-chip${cur === v ? ' on' : ''}" onclick="moodSet('${slot}','${it.key}',${v})" aria-label="${it.label} ${v}">${v}</button>`).join('')}</div></div>`;
+}
+function moodTagChips(slot, field, list, cur) {
+  return `<div class="mood-tags">${list.map(tg => `<button type="button" class="mood-tag${(cur || []).includes(tg.key) ? ' on' : ''}" onclick="moodToggle('${slot}','${field}','${tg.key}')">${tg.label}</button>`).join('')}</div>`;
+}
+function renderMoodCard() {
+  const el = document.getElementById('moodCard'); if (!el || typeof MoodModel === 'undefined') return;
+  const d = moodLog[currentDate] || {}, am = d.am || {}, pm = d.pm || {}, has = o => Object.keys(o).length > 0;
+  if (!_moodAutoOpened) {   // 初回表示だけ、今の時間帯の記録を開く（未記録のとき）
+    _moodAutoOpened = true; const isToday = currentDate === toDateStr(new Date()), h = new Date().getHours();
+    if (isToday) { if (h < 14 && !has(am)) _moodOpen.am = true; else if (h >= 14 && !has(pm)) _moodOpen.pm = true; }
+  }
+  const st = (o, label) => `<span class="mood-st${has(o) ? ' done' : ''}">${label} ${has(o) ? '記録済み' : '未記録'}</span>`;
+  const M = MoodModel;
+  const amHtml = `<details class="mood-sec" ${_moodOpen.am ? 'open' : ''} ontoggle="_moodOpen.am=this.open"><summary>☀️ 朝の調子 ${has(am) ? '<span class="mood-done">済</span>' : ''}</summary>
+    ${M.ITEMS_AM.map(it => moodChips('am', it, am[it.key])).join('')}
+    <div class="mood-row"><div class="mood-l">便の状態<small>ブリストル便性状</small></div><select class="mood-sel" onchange="moodSet('am','stool',this.value===''?'':Number(this.value))"><option value="">（未記録）</option>${M.STOOL.map(s => `<option value="${s.v}" ${am.stool === s.v ? 'selected' : ''}>${s.label}</option>`).join('')}</select></div></details>`;
+  const pmHtml = `<details class="mood-sec" ${_moodOpen.pm ? 'open' : ''} ontoggle="_moodOpen.pm=this.open"><summary>🌙 夜の調子 ${has(pm) ? '<span class="mood-done">済</span>' : ''}</summary>
+    ${M.ITEMS_PM.map(it => moodChips('pm', it, pm[it.key])).join('')}
+    <div class="mood-l" style="margin:8px 0 4px">今日あった症状（あれば）<small>チェックしない症状は「なかった」として分析します</small></div>${moodTagChips('pm', 'tags', M.SYMPTOM_TAGS, pm.tags)}
+    <div class="mood-l" style="margin:8px 0 4px">今日の状況（あれば）</div>${moodTagChips('pm', 'ctx', M.CONTEXT_TAGS, pm.ctx)}
+    <textarea class="mood-memo" rows="2" placeholder="メモ（任意）" oninput="moodMemo(this.value)">${stEsc(pm.memo || '')}</textarea></details>`;
+  el.innerHTML = `<div class="card mood-card"><div class="mood-head"><b>🙂 ${currentDate === toDateStr(new Date()) ? '今日' : 'この日'}の調子</b>${st(am, '朝')}${st(pm, '夜')}</div>${amHtml}${pmHtml}</div>`;
+}
+
+// ── 分析 ──
+const MOOD_EXPOSURES = [
+  { key: 'cal', label: '摂取カロリー', unit: 'kcal' }, { key: 'protein', label: 'タンパク質', unit: 'g' }, { key: 'fat', label: '脂質', unit: 'g' }, { key: 'carbs', label: '炭水化物', unit: 'g' },
+  { key: 'netC', label: '糖質', unit: 'g' }, { key: 'fiber', label: '食物繊維', unit: 'g' }, { key: 'salt', label: '塩分', unit: 'g' }, { key: 'lateKcal', label: '21時以降の摂取', unit: 'kcal' },
+  { key: 'exMin', label: '運動時間', unit: '分' }, { key: 'steps', label: '歩数', unit: '歩' },
+];
+function moodExposureDays() {
+  const by = {}; entries.forEach(e => { (by[e.date] = by[e.date] || []).push(e); });
+  const out = {};
+  Object.keys(by).forEach(d => {
+    const list = by[d], s = sumEntries(list), late = list.reduce((a, e) => a + (/^\d{1,2}:\d{2}$/.test(e.time || '') && glyHourOf(e) >= 21 ? (e.cal || 0) : 0), 0);
+    const act = (dailyActivity && dailyActivity[d]) || {};
+    out[d] = { cal: s.cal, protein: s.p, fat: s.f, carbs: s.c, netC: sumNetCarb(list), fiber: s.fiber || 0, salt: s.salt || 0, lateKcal: late,
+      exMin: exercises.filter(x => x.date === d && x.auto !== 'strength').reduce((a, x) => a + (x.minutes || 0), 0), steps: typeof act.steps === 'number' ? act.steps : null,
+      foods: [...new Set(list.filter(e => !isAddedSalt(e)).map(e => normFoodName(e.name)).filter(Boolean))], ctxTags: ((moodLog[d] || {}).pm || {}).ctx || [] };
+  });
+  return out;
+}
+function moodAnalysis() {
+  const days = moodExposureDays(), key = JSON.stringify([moodLog, Object.keys(days).length, entries.length, exercises.length]);
+  if (_moodCache.key === key) return _moodCache.res;
+  const res = MoodModel.analyze({ mood: moodLog, days, exposureDefs: MOOD_EXPOSURES, minN: 14, alpha: 0.2, minFoodDays: 8 });
+  _moodCache = { key, res }; return res;
+}
+function moodDescribe(f) {
+  const ex = f.exposure, oc = f.outcome, g = f.group, up = f.rho > 0;
+  const lag = oc.slot === 'am' ? '前日の' : '当日の';
+  const dirWord = oc.binary ? (up ? '多い' : '少ない') : (up ? '高い' : '低い');
+  const head = ex.type === 'num' ? `${lag}${ex.label}が多いほど、${oc.label}${oc.binary ? 'が' : 'が'}${dirWord}傾向` : `${oc.slot === 'am' ? '前日に' : '当日に'}${ex.label}は、${oc.label}${oc.binary ? 'が' : 'が'}${dirWord}傾向`;
+  let diff = '';
+  if (g) {
+    const k = oc.binary ? 100 : 1, unit = oc.binary ? 'ポイント' : '（5段階）', sg = v => (v >= 0 ? '+' : '') + (v * k).toFixed(oc.binary ? 0 : 1);
+    diff = `${ex.type === 'num' ? `多い日（中央値${Math.round(g.split * 10) / 10}${ex.unit}超・${g.nHi}日）と少ない日（${g.nLo}日）` : `ある日（${g.nHi}日）とない日（${g.nLo}日）`}の平均差 ${sg(g.diff)}${unit}（95%区間 ${sg(g.lo)}〜${sg(g.hi)}）`;
+  }
+  const conf = f.q < 0.05 ? '強め' : f.q < 0.1 ? '中' : '弱め（偶然の可能性が残る）';
+  const exp = ex.type === 'num' ? `1〜2週間、${ex.label}を意図的に少なめ（または多め）に揃えて、${oc.label}が変わるか比べる` : `1〜2週間、${ex.label.replace(/を食べた日$|した日$/, '')}を${/した日$/.test(ex.label) ? '控える' : '食べない'}期間と続ける期間に分けて、${oc.label}を比べる`;
+  return { head, diff, conf, exp, stats: `順位相関 ${f.rho >= 0 ? '+' : ''}${f.rho.toFixed(2)}・${f.n}日分・q=${f.q < 0.001 ? '<0.001' : f.q.toFixed(3)}` };
+}
+function renderMoodAnalysis() {
+  const el = document.getElementById('moodAnalysis'); if (!el || typeof MoodModel === 'undefined') return;
+  const r = moodAnalysis(), need = r.minN, bar = n => `<div style="height:5px;background:var(--surface2);border-radius:3px;margin:3px 0 6px"><div style="height:5px;border-radius:3px;background:var(--accent);width:${Math.min(100, Math.round(100 * n / need))}%"></div></div>`;
+  const prog = `<div style="font-size:12px">朝の記録 <b>${r.daysAm}</b>日 / 夜の記録 <b>${r.daysPm}</b>日（分析は各${need}日以上が目安）</div>${bar(Math.max(r.daysAm, r.daysPm))}`;
+  const caveat = `<div style="font-size:10px;color:var(--text-sub);line-height:1.7;margin-top:8px">結果は因果の証明ではなく、<b>確かめるための仮説</b>です。調子が悪いから食べた（逆向き）、睡眠・ストレス・運動など別の要因が同時に動いた（交絡）可能性があります。続けた日の記録は似やすく、実際より有意に見えがちです。</div>`;
+  const how = `<details style="margin-top:6px"><summary style="font-size:11px;color:var(--text-sub);cursor:pointer">分析の仕組み</summary><div style="font-size:10px;color:var(--text-sub);line-height:1.7;margin-top:6px">
+    ・夜の調子は<b>当日</b>の摂取と、朝の調子は<b>前日</b>の摂取と対にします（食事の記録がある日のみ）。栄養・生活${MOOD_EXPOSURES.length}項目と、状況の記録、食べた/食べていない日がそれぞれ8日以上ある食品を調べます。<br>
+    ・関連の強さは順位相関（Spearman）。多数の組を同時に調べるため、偶然の見かけの関連をBenjamini–Hochberg法（FDR）で補正し、<b>FDR 20%以下かつ|相関|≥0.2</b>のものだけを出します。差は、多い日と少ない日（食品は食べた日とない日）の平均差とブートストラップ95%区間です。<br>
+    ・食事への反応に大きな個人差があること自体は研究で示されています（Zeevi 2015, Berry 2020）。主観的な調子と食品の関係の研究は限られ、本機能の閾値は本アプリの設定です。</div></details>`;
+  if (!r.enough) { el.innerHTML = `${prog}<div style="font-size:12px;color:var(--text-sub);line-height:1.6">朝と夜の調子を${need}日分ほど記録すると、食事との関連を探せます。記録タブの「今日の調子」から、1項目1タップで入力できます（食事の記録も必要です）。</div>${how}`; return; }
+  if (!r.findings.length) { el.innerHTML = `${prog}<div style="font-size:12px;line-height:1.6">現時点で、<b>偶然と区別できる関連は見つかっていません</b>（検定${r.testCount}件・食品${r.foodsConsidered}種）。データが増えると見つかることがあります。</div>${caveat}${how}`; return; }
+  el.innerHTML = `${prog}<div style="font-size:11px;color:var(--text-sub);margin-bottom:6px">${r.testCount}件の組み合わせから、偶然と区別できそうなものを新しい順ではなく確からしい順に表示（FDR ${Math.round(r.alpha * 100)}%）。</div>
+    ${r.findings.map(f => { const d = moodDescribe(f); return `<div class="card" style="padding:10px;margin:0 0 8px"><div style="font-size:13px;font-weight:600">${stEsc(d.head)}</div>${d.diff ? `<div style="font-size:11px;margin-top:3px">${stEsc(d.diff)}</div>` : ''}<div style="font-size:10px;color:var(--text-sub);margin-top:3px">${d.stats}　確からしさ: ${d.conf}</div><div style="font-size:11px;color:var(--text-sub);margin-top:4px">確かめるには: ${stEsc(d.exp)}</div></div>`; }).join('')}${caveat}${how}`;
+}
+// 調子CSV: 1日1行（朝・夜の各項目、症状・状況、メモ）
+function exportMoodCSV(mode) {
+  const from = document.getElementById('csvFrom').value, to = document.getElementById('csvTo').value;
+  let dates = Object.keys(moodLog).sort(); if (from) dates = dates.filter(d => d >= from); if (to) dates = dates.filter(d => d <= to);
+  if (!dates.length) { showToast('出力できる調子の記録がありません'); return; }
+  const M = MoodModel, name = (list, k) => (list.find(x => x.key === k) || {}).label || k;
+  const header = ['date', ...M.ITEMS_AM.map(i => 'am_' + i.key), 'am_stool', ...M.ITEMS_PM.map(i => 'pm_' + i.key), 'pm_symptoms', 'pm_context', 'pm_memo'];
+  const rows = [header.join(',')];
+  dates.forEach(d => { const am = moodLog[d].am || {}, pm = moodLog[d].pm || {};
+    rows.push([d, ...M.ITEMS_AM.map(i => am[i.key] ?? ''), am.stool ?? '', ...M.ITEMS_PM.map(i => pm[i.key] ?? ''), csvQ((pm.tags || []).map(k => name(M.SYMPTOM_TAGS, k)).join('/')), csvQ((pm.ctx || []).map(k => name(M.CONTEXT_TAGS, k)).join('/')), csvQ(pm.memo || '')].join(',')); });
+  downloadCsv(rows, `pfc_mood_${toDateStr(new Date())}.csv`, mode);
+}
+
 // ── Copy ──
 function renderCopyPanel() {
   const filter=document.getElementById('copyFilter').value;
@@ -3266,7 +3430,7 @@ function renderCopyPanel() {
     MEALS_ORDER.forEach(meal=>{
       const mitems=grouped[meal];if(!mitems||!mitems.length||(filter&&meal!==filter))return;
       const ms=sumEntries(mitems);
-      html+=`<div class="copy-item"><div class="ci-header"><span class="ci-title">${fmtDate(d)} — ${meal}（${ri(ms.cal)}kcal）</span><button class="btn btn-sm btn-primary" onclick="copyMeal('${d}','${meal}')">コピー</button></div>${mitems.map(e=>`<div class="ci-food">${e.name}（${e.amount}g）${ri(e.cal)}kcal</div>`).join('')}</div>`;
+      html+=`<div class="copy-item"><div class="ci-header"><span class="ci-title">${fmtDate(d)} — ${meal}（${ri(ms.cal)}kcal）</span><button class="btn btn-sm btn-primary" onclick="copyMeal('${d}','${meal}')">コピー</button></div>${mitems.map(e=>`<div class="ci-food">${e.name}（${qtyLabel(e, e.amount)}）${ri(e.cal)}kcal</div>`).join('')}</div>`;
     });
   });
   cont.innerHTML=html||`<div style="font-size:12px;color:var(--text-sub);padding:8px 0">該当なし</div>`;
@@ -4295,11 +4459,12 @@ function renderCharts() {
   renderMetabolismSection();
   renderStrengthEval();
   renderGlycogenEval();
+  renderMoodAnalysis();
 }
 
 // ── CSV ──
 const CSV_HEADERS = ['date','meal','name','amount','cal','p','f','c','fiber','iron','calcium','vitc','vitd','salt','fiber_soluble','fiber_insoluble','net_carb','net_cal',
-  'day_bmr_kcal','day_tdee_kcal','day_exercise_kcal','day_total_burn_kcal','day_intake_kcal','day_net_intake_kcal','day_balance_kcal','day_net_balance_kcal'];
+  'day_bmr_kcal','day_tdee_kcal','day_exercise_kcal','day_total_burn_kcal','day_intake_kcal','day_net_intake_kcal','day_balance_kcal','day_net_balance_kcal','amount_unit'];   // amount_unit は既存の列の並びを変えないよう末尾（g以外の単位の記録だけ「貫」「人前」など）
 const TDEE_CSV_HEADERS = ['date','bmr_kcal','activity_desc','activity_kcal','steps','tdee_kcal','exercise_kcal','total_burn_kcal','intake_kcal','balance_kcal',
   'tdee_formula','bmr_formula','bmr_calc','temp_multiplier','neat_pct','activity_source','tef_kcal','profile_used',
   'fiber_g','fiber_adj_kcal','net_intake_kcal','net_balance_kcal','net_calc'];
@@ -4335,12 +4500,49 @@ async function copyTextToClipboard(text) {
     const ok = document.execCommand && document.execCommand('copy'); ta.remove(); return !!ok;
   } catch (e) { return false; }
 }
-// mode='copy' ならファイルではなくクリップボードへ（BOMなしのCSV本文）。コピーできなかったときは、手動でコピーできる欄に表示する
+// mode='copy' ならファイルではなくクリップボードへ（BOMなしのCSV本文）。コピーできなかったときは、手動でコピーできる欄に表示する。
+// 貼り付け先（チャットの入力欄・表計算の1セルなど）には文字数の上限があり、大きいCSVは途中で切れることがある。切れたことが分かるよう、
+// コピーの末尾に「# END（全N行）」の行を付け、直近のコピーの行数・文字数・最後の行を画面に出す。大きいときは分割してコピーできる。
+const CSV_CHUNK_CHARS = 50000;   // 1回分の目安（文字数）。これを超えるCSVは分割コピーのボタンを出す
+let _csvParts = [];
+// 空行で区切られた表ごとに、見出し（先頭の「#」行＋見出し行）を付けたまま、データ行を CSV_CHUNK_CHARS 以下になるよう分ける
+function csvSplitParts(rows, limit) {
+  const sections = []; let cur = [];
+  rows.forEach(r => { if (r === '') { if (cur.length) sections.push(cur); cur = []; } else cur.push(r); });
+  if (cur.length) sections.push(cur);
+  const parts = [];
+  sections.forEach((sec, si) => {
+    let h = 0; while (h < sec.length && sec[h].startsWith('#')) h++;
+    const pre = sec.slice(0, h + 1), data = sec.slice(h + 1), preLen = pre.join('\n').length + 1;
+    let chunk = [], len = preLen;
+    const flush = () => { if (chunk.length) { parts.push({ section: si + 1, lines: [...pre, ...chunk], first: chunk[0].split(',')[0], last: chunk[chunk.length - 1].split(',')[0] }); chunk = []; len = preLen; } };
+    data.forEach(l => { if (chunk.length && len + l.length + 1 > limit) flush(); chunk.push(l); len += l.length + 1; });
+    flush();
+    if (!data.length) parts.push({ section: si + 1, lines: pre, first: '', last: '' });
+  });
+  return parts.map((p, i) => ({ ...p, n: i + 1, total: parts.length }));
+}
+function csvPartText(p, totalRows) {
+  return p.lines.join('\n') + '\n' + (p.n === p.total ? `# END（${p.total > 1 ? `part ${p.n}/${p.total}・` : ''}全${totalRows}行）` : `# 続きあり（part ${p.n}/${p.total}）`);
+}
+function renderCsvCopyInfo(rows, text) {
+  const box = document.getElementById('csvCopyInfo'); if (!box) return;
+  const last = [...rows].reverse().find(r => r !== '' && !r.startsWith('#')) || '';
+  const parts = text.length > CSV_CHUNK_CHARS ? csvSplitParts(rows, CSV_CHUNK_CHARS) : [];
+  _csvParts = parts.map(p => ({ label: `${p.n}/${p.total}${p.first ? `（表${p.section} ${p.first}${p.last && p.last !== p.first ? '〜' + p.last : ''}）` : ''}`, text: csvPartText(p, rows.length) }));
+  box.innerHTML = `<div class="csv-info">直近のコピー: ${rows.length}行・${text.length.toLocaleString()}文字<br>最後の行: <code>${stEsc(last.length > 70 ? last.slice(0, 70) + '…' : last)}</code>${text.length >= 1 ? '<br>末尾に「# END」の行があれば、最後まで貼り付けられています' : ''}</div>`
+    + (_csvParts.length > 1 ? `<div class="csv-info" style="margin-top:6px">データが大きいため（${text.length.toLocaleString()}文字）、貼り付け先によっては途中で切れることがあります。切れる場合は分割してコピーしてください:</div><div class="csv-parts">${_csvParts.map((p, i) => `<button class="btn btn-sm" onclick="copyCsvPart(${i})">📋 ${p.label}</button>`).join('')}</div>` : '');
+}
+function copyCsvPart(i) {
+  const p = _csvParts[i]; if (!p) return Promise.resolve(false);
+  return copyTextToClipboard(p.text).then(ok => { showToast(ok ? `📋 ${_csvParts.length}分割の${p.label.split('/')[0]}をコピーしました（${p.text.length.toLocaleString()}文字）` : '⚠️ コピーできませんでした'); return ok; });
+}
 function copyCsv(rows) {
-  const text = rows.join('\n'), kb = Math.max(1, Math.round(new TextEncoder().encode(text).length / 1024)), area = document.getElementById('csvCopyArea');
+  const total = rows.length, body = rows.join('\n'), text = body + `\n# END（全${total}行）`, kb = Math.max(1, Math.round(new TextEncoder().encode(text).length / 1024)), area = document.getElementById('csvCopyArea');
   if (area) { area.style.display = 'none'; area.value = ''; }
   return copyTextToClipboard(text).then(ok => {
-    if (ok) { showToast(`📋 CSVをコピーしました（${rows.length}行・約${kb}KB）`); return true; }
+    renderCsvCopyInfo(rows, text);
+    if (ok) { showToast(`📋 CSVをコピーしました（${total}行・約${kb}KB）`); return true; }
     if (area) { area.value = text; area.style.display = 'block'; area.focus(); area.select(); }
     showToast('⚠️ 自動でコピーできませんでした。下の欄を全選択してコピーしてください');
     return false;
@@ -4361,7 +4563,7 @@ function exportCSV(mode) {
   // 食事記録の各行には、その日のBMR・TDEE・総消費・摂取・実質摂取・収支も付ける（日別の表を探さなくても、どの行からでもTDEEが分かる）
   const dayCache = {}, di = d => dayCache[d] || (dayCache[d] = dayEnergyInfo(d));
   const rows=[CSV_HEADERS.join(','),...data.map(e=>{ const x = di(e.date); return [e.date,e.meal,csvQ(e.name||''),e.amount||0,r1(e.cal||0),r1(e.p||0),r1(e.f||0),r1(e.c||0),r1(e.fiber||0),r1(e.iron||0),ri(e.calcium||0),ri(e.vitc||0),r1(e.vitd||0),r2(e.salt||0),...(() => { const sp = getFiberSplit(e); return [r1(sp.s), r1(sp.i + sp.u)]; })(),r1(netCarbOf(e)),r1((e.cal||0) - (e.fiber||0) * FIBER_NET_KCAL_PER_G),
-    ri(x.tb.bmr), x.tb.tdee, ri(x.exCal), ri(x.totalBurn), x.intake, x.net.netCal, r1(x.intake - x.totalBurn), r1(x.net.netCal - x.totalBurn)].join(','); })];
+    ri(x.tb.bmr), x.tb.tdee, ri(x.exCal), ri(x.totalBurn), x.intake, x.net.netCal, r1(x.intake - x.totalBurn), r1(x.net.netCal - x.totalBurn), csvQ(unitOf(e))].join(','); })];
 
   // ── 消費カロリー詳細（日別、1行1日）──ファイルの末尾に、空行をはさんで別の表として付ける
   // 食事記録の対象日を軸に、その日のTDEE内訳・運動消費・摂取との差引をまとめる。
@@ -4429,11 +4631,12 @@ function importCSV() {
         fiber:parseFloat(cols[idxOf('fiber')])||0, iron:parseFloat(cols[idxOf('iron')])||0,
         calcium:parseFloat(cols[idxOf('calcium')])||0, vitc:parseFloat(cols[idxOf('vitc')])||0,
         vitd:parseFloat(cols[idxOf('vitd')])||0, salt:parseFloat(cols[idxOf('salt')])||0};
+      { const au = idxOf('amount_unit') >= 0 ? (cols[idxOf('amount_unit')] || '').trim().replace(/^"|"$/g, '').slice(0, 6) : ''; if (au && au !== 'g') entry.unit = au; }   // 単位つきの記録（貫・人前など）
       if (idxOf('fiber_soluble') >= 0 && idxOf('fiber_insoluble') >= 0) { // 内訳つきCSV。無い古いCSVは食品名から自動推定される
         const fs = parseFloat(cols[idxOf('fiber_soluble')]), fi = parseFloat(cols[idxOf('fiber_insoluble')]);
         if (isFinite(fs) && isFinite(fi) && fs + fi > 0) { entry.fibS = r1(fs); entry.fibI = r1(Math.max(0, entry.fiber - r1(fs))); }
       }
-      const dup=entries.some(e=>e.date===entry.date&&e.meal===entry.meal&&e.name===entry.name&&e.amount===entry.amount);
+      const dup=entries.some(e=>e.date===entry.date&&e.meal===entry.meal&&e.name===entry.name&&e.amount===entry.amount&&unitOf(e)===unitOf(entry));
       if(!dup){entries.push(entry);count++}else skip++;
     }catch(err){skip++}
   }
@@ -4488,11 +4691,12 @@ function sanitizeImportedFood(raw, kind) {
   const cal = parseFloat(raw.cal), p = parseFloat(raw.p), f = parseFloat(raw.f), c = parseFloat(raw.c);
   if (!name || !isFinite(per) || per <= 0 || ![cal, p, f, c].every(isFinite)) return null;
   const yomi = sanitizeYomi(raw.yomi || '');
-  const serving = parseFloat(raw.serving);
+  const serving = parseFloat(raw.serving), gpu = parseFloat(raw.gPerUnit), unit = unitOf(raw);
   const food = {
     id: Date.now() + Math.random(),
     name, ...(yomi ? { yomi } : {}), per,
     ...(isFinite(serving) && serving > 0 ? { serving } : {}),
+    ...(unit !== 'g' ? { unit, ...(isFinite(gpu) && gpu > 0 ? { gPerUnit: gpu } : {}) } : {}),
     cal: Math.max(0, cal), p: Math.max(0, p), f: Math.max(0, f), c: Math.max(0, c),
     ...pickMicros(raw),
   };
@@ -4506,7 +4710,8 @@ function sanitizeImportedFood(raw, kind) {
   if (kind === 'combo' && Array.isArray(raw.ingredients)) {
     food.ingredients = raw.ingredients.map(ing => {
       const ip = parseFloat(ing.per) || 100, ia = parseFloat(ing.amount) || ip;
-      return { name: String(ing.name || '材料'), amount: ia, per: ip,
+      const iu = unitOf(ing), igpu = parseFloat(ing.gPerUnit);
+      return { name: String(ing.name || '材料'), amount: ia, per: ip, ...(iu !== 'g' ? { unit: iu, ...(igpu > 0 ? { gPerUnit: igpu } : {}) } : {}),
         cal: parseFloat(ing.cal) || 0, p: parseFloat(ing.p) || 0, f: parseFloat(ing.f) || 0, c: parseFloat(ing.c) || 0,
         ...pickMicros(ing), ...aiFiberSplit({ ...ing, name: String(ing.name || '材料') }) };
     });
@@ -4558,16 +4763,40 @@ function setCustomMode(mode) {
   document.getElementById('csTabCombo').className='btn'+(mode==='combo'?' btn-success':'');
   if(mode==='single') renderCustomFoodList(); else renderComboFoodList();
 }
+// AIが返した unit / gPerUnit を検証して食品・記録に付ける（g以外の単位だけ）
+function aiUnitFields(x) {
+  const u = (x && typeof x.unit === 'string') ? x.unit.trim().slice(0, 6) : '', g = parseFloat(x && x.gPerUnit);
+  return u && u !== 'g' ? { unit: u, ...(g > 0 ? { gPerUnit: g } : {}) } : {};
+}
+// 単位の選択肢（食品登録・編集フォーム共通）
+function unitOptionsHtml(cur) {
+  const u = unitOf({ unit: cur }), custom = u !== 'g' && !UNIT_CHOICES.includes(u);
+  return `<option value="g"${u === 'g' ? ' selected' : ''}>g（重さ）</option>` + UNIT_CHOICES.map(x => `<option value="${x}"${u === x ? ' selected' : ''}>${x}</option>`).join('') + `<option value="__other"${custom ? ' selected' : ''}>その他…</option>`;
+}
+function unitFromForm(selId, otherId) {   // 'g' / 単位名 / null（「その他」で未入力）
+  const sel = document.getElementById(selId); if (!sel) return 'g';
+  if (sel.value !== '__other') return sel.value;
+  const o = (document.getElementById(otherId).value || '').trim().slice(0, 6); return o && o !== 'g' ? o : null;
+}
+function onCsUnitChange() {
+  const sel = document.getElementById('csUnit').value, other = document.getElementById('csUnitOther'); other.style.display = sel === '__other' ? '' : 'none';
+  const u = sel === 'g' ? 'g' : (sel === '__other' ? ((other.value || '').trim() || '単位') : sel), per = document.getElementById('csPer');
+  document.getElementById('csPerLbl').textContent = u === 'g' ? '基準量(g)' : `基準量（栄養値は${u}あたり）`;
+  document.getElementById('csServLbl').textContent = u === 'g' ? '1食分(g・任意)' : `1${u}のg換算(g・任意)`;
+  if (u !== 'g' && (per.value === '100' || !per.value)) per.value = '1'; else if (u === 'g' && per.value === '1') per.value = '100';
+}
 function saveCustomFood() {
   const name=document.getElementById('csFoodName').value.trim(); const msg=document.getElementById('csSaveMsg');
   if(!name){msg.className='status-msg status-err';msg.textContent='食品名を入力してください';return}
   const yomi=sanitizeYomi(document.getElementById('csFoodYomi').value);
   const cat=sanitizeCategory(document.getElementById('csCat').value) || guessFoodCategory(name);
-  customFoods.push({id:Date.now(),name,...(yomi?{yomi}:{}),...(cat?{category:cat}:{}),...(parseFloat(document.getElementById('csServing')?.value)>0?{serving:Math.min(parseFloat(document.getElementById('csServing').value),5000)}:{}),cal:gv('csCal'),p:gv('csP'),f:gv('csF'),c:gv('csC'),per:gv('csPer')||100,
+  const unit=unitFromForm('csUnit','csUnitOther'); if(unit===null){msg.className='status-msg status-err';msg.textContent='単位名を入力してください';return}
+  const sv=parseFloat(document.getElementById('csServing')?.value);
+  customFoods.push({id:Date.now(),name,...(yomi?{yomi}:{}),...(cat?{category:cat}:{}),...(unit==='g'?(sv>0?{serving:Math.min(sv,5000)}:{}):{unit,...(sv>0?{gPerUnit:Math.min(sv,5000)}:{})}),cal:gv('csCal'),p:gv('csP'),f:gv('csF'),c:gv('csC'),per:gv('csPer')||(unit==='g'?100:1),
     fiber:gv('csFib'),...fibSplitFromInput(document.getElementById('csFibS').value, gv('csFib')),iron:gv('csFe'),calcium:gv('csCa'),vitc:gv('csVc'),vitd:gv('csVd'),salt:gv('csSalt')});
   saveCustom(); msg.className='status-msg status-ok'; msg.textContent=`「${name}」を登録しました`;
   ['csFoodName','csFoodYomi','csCat','csServing','csCal','csP','csF','csC','csFib','csFibS','csFe','csCa','csVc','csVd','csSalt'].forEach(id=>document.getElementById(id).value='');
-  document.getElementById('csPer').value='100'; renderCustomFoodList(); setTimeout(()=>{msg.textContent=''},2500);
+  document.getElementById('csPer').value='100'; document.getElementById('csUnit').value='g'; document.getElementById('csUnitOther').value=''; onCsUnitChange(); renderCustomFoodList(); setTimeout(()=>{msg.textContent=''},2500);
 }
 function deleteCustomFood(id){
   const idx = customFoods.findIndex(f=>f.id===id);
@@ -4607,10 +4836,12 @@ function saveEditCustomFood(id) {
   }
   const yomiEl = document.getElementById('ecfYomi'+id);
   const yomi = yomiEl ? sanitizeYomi(yomiEl.value) : '';
+  const unit = unitFromForm('ecfUnit'+id, 'ecfUnitOther'+id);
+  if (unit === null) { if (msg) { msg.className = 'status-msg status-err'; msg.textContent = '単位名を入力してください'; } return; }
   customFoods[idx] = {
     ...customFoods[idx],
     name,
-    per:     gvSuf('Per') || 100,
+    per:     gvSuf('Per') || (unit === 'g' ? 100 : 1),
     cal:     gvSuf('Cal'), p: gvSuf('P'), f: gvSuf('F'), c: gvSuf('C'),
     fiber:   gvSuf('Fib'), iron: gvSuf('Fe'), calcium: gvSuf('Ca'),
     vitc:    gvSuf('Vc'),  vitd: gvSuf('Vd'), salt: gvSuf('Salt'),
@@ -4624,7 +4855,9 @@ function saveEditCustomFood(id) {
   { const catEl = document.getElementById('ecfCat'+id); const cat = catEl ? sanitizeCategory(catEl.value) : customFoods[idx].category;
     if (cat) customFoods[idx].category = cat; else delete customFoods[idx].category; }
   delete customFoods[idx].fibEst; // 手動で保存した値は推定扱いにしない
-  { const sv = parseFloat(document.getElementById('ecfServing'+id)?.value); if (sv > 0) customFoods[idx].serving = Math.min(sv, 5000); else delete customFoods[idx].serving; }
+  { const sv = parseFloat(document.getElementById('ecfServing'+id)?.value); delete customFoods[idx].serving; delete customFoods[idx].unit; delete customFoods[idx].gPerUnit;
+    if (unit === 'g') { if (sv > 0) customFoods[idx].serving = Math.min(sv, 5000); }
+    else { customFoods[idx].unit = unit; if (sv > 0) customFoods[idx].gPerUnit = Math.min(sv, 5000); } }
   saveCustom();
   editingCustomFoodId = null;
   renderCustomFoodList();
@@ -4644,11 +4877,11 @@ function renderCustomFoodList() {
   cont.innerHTML=view.list.map(({f})=>{
     if (editingCustomFoodId === f.id && !_fdSelectMode.custom) {
       return `<div class="custom-item" id="ecfBox${f.id}" style="flex-direction:column;align-items:stretch;gap:6px;padding:10px">
-        <div class="row" style="margin-bottom:0"><div class="field" style="flex:3"><label>食品名</label><input type="text" id="ecfName${f.id}" value="${fdEsc(f.name)}"></div><div class="field" style="flex:1"><label>基準量(g)</label><input type="number" id="ecfPer${f.id}" value="${f.per}"></div></div>
+        <div class="row" style="margin-bottom:0"><div class="field" style="flex:3"><label>食品名</label><input type="text" id="ecfName${f.id}" value="${fdEsc(f.name)}"></div><div class="field" style="flex:1"><label>基準量(${unitOf(f)})</label><input type="number" id="ecfPer${f.id}" value="${f.per}"></div><div class="field" style="flex:1.3"><label>単位</label><select id="ecfUnit${f.id}" onchange="document.getElementById('ecfUnitOther${f.id}').style.display=this.value==='__other'?'':'none'">${unitOptionsHtml(f.unit)}</select><input type="text" id="ecfUnitOther${f.id}" maxlength="6" placeholder="単位名" value="${isUnitFood(f) && !UNIT_CHOICES.includes(unitOf(f)) ? fdEsc(unitOf(f)) : ''}" style="${isUnitFood(f) && !UNIT_CHOICES.includes(unitOf(f)) ? '' : 'display:none'}"></div></div>
         <div class="row" style="margin-bottom:0"><div class="field"><label>読み（任意・空欄で自動推定）</label><input type="text" id="ecfYomi${f.id}" value="${fdEsc(f.yomi||'')}" autocomplete="off"></div><div class="field"><label>カテゴリ</label><input type="text" id="ecfCat${f.id}" list="foodCatList" value="${fdEsc(f.category||'')}" placeholder="未分類" autocomplete="off"></div></div>
         <div class="row" style="margin-bottom:0"><div class="field"><label>kcal</label><input type="number" id="ecfCal${f.id}" value="${f.cal}" step="0.1"></div><div class="field"><label>P</label><input type="number" id="ecfP${f.id}" value="${f.p}" step="0.1"></div><div class="field"><label>F</label><input type="number" id="ecfF${f.id}" value="${f.f}" step="0.1"></div><div class="field"><label>C</label><input type="number" id="ecfC${f.id}" value="${f.c}" step="0.1"></div></div>
         <div class="row" style="margin-bottom:0"><div class="field"><label>食物繊維</label><input type="number" id="ecfFib${f.id}" value="${f.fiber||0}" step="0.1"></div><div class="field"><label>うち水溶性</label><input type="number" id="ecfFibS${f.id}" value="${fibSInputVal(f)}" placeholder="自動" step="0.1"></div><div class="field"><label>鉄</label><input type="number" id="ecfFe${f.id}" value="${f.iron||0}" step="0.1"></div><div class="field"><label>Ca</label><input type="number" id="ecfCa${f.id}" value="${f.calcium||0}" step="0.1"></div></div>
-        <div class="row" style="margin-bottom:0"><div class="field"><label>VitC</label><input type="number" id="ecfVc${f.id}" value="${f.vitc||0}" step="0.1"></div><div class="field"><label>VitD</label><input type="number" id="ecfVd${f.id}" value="${f.vitd||0}" step="0.1"></div><div class="field"><label>塩分</label><input type="number" id="ecfSalt${f.id}" value="${f.salt||0}" step="0.01"></div><div class="field"><label>1食分(g)</label><input type="number" id="ecfServing${f.id}" value="${f.serving||''}" placeholder="${f.per}" step="1"></div></div>
+        <div class="row" style="margin-bottom:0"><div class="field"><label>VitC</label><input type="number" id="ecfVc${f.id}" value="${f.vitc||0}" step="0.1"></div><div class="field"><label>VitD</label><input type="number" id="ecfVd${f.id}" value="${f.vitd||0}" step="0.1"></div><div class="field"><label>塩分</label><input type="number" id="ecfSalt${f.id}" value="${f.salt||0}" step="0.01"></div><div class="field"><label>${isUnitFood(f) ? '1' + fdEsc(unitOf(f)) + 'のg換算' : '1食分(g)'}</label><input type="number" id="ecfServing${f.id}" value="${(isUnitFood(f) ? f.gPerUnit : f.serving) || ''}" placeholder="${isUnitFood(f) ? '任意' : f.per}" step="1"></div></div>
         <div style="display:flex;gap:6px">
           <button class="btn btn-primary btn-sm" style="flex:1" onclick="saveEditCustomFood(${f.id})">保存</button>
           <button class="btn btn-sm" style="flex:1" onclick="cancelEditCustomFood()">取消</button>
@@ -4658,7 +4891,7 @@ function renderCustomFoodList() {
     const sp = (f.fiber > 0 && (f.fibS != null && f.fibI != null)) ? `（水${r1(f.fibS)}/不${r1(f.fibI)}）` : '';
     const used = view.usage.get(normFoodName(f.name)) || 0;
     const sel = _fdSelectMode.custom;
-    return `<${sel ? 'label' : 'div'} class="custom-item${sel ? ' fd-selrow' : ''}">${sel ? foodDbCheck('custom', f) : ''}<div style="flex:1;min-width:0"><div style="font-weight:500">${fdEsc(f.name)} ${foodDbBadge(f)}</div><div style="font-size:10px;color:var(--text-sub)">${f.per}gあたり ${f.cal}kcal P${f.p} F${f.f} C${f.c}${f.fiber?' 繊'+f.fiber+sp:''}${used?` ・記録${used}回`:''}</div></div>${sel ? '' : foodDbActions('custom', f)}</${sel ? 'label' : 'div'}>`;
+    return `<${sel ? 'label' : 'div'} class="custom-item${sel ? ' fd-selrow' : ''}">${sel ? foodDbCheck('custom', f) : ''}<div style="flex:1;min-width:0"><div style="font-weight:500">${fdEsc(f.name)} ${foodDbBadge(f)}</div><div style="font-size:10px;color:var(--text-sub)">${f.per}${unitOf(f)}あたり ${f.cal}kcal P${f.p} F${f.f} C${f.c}${f.fiber?' 繊'+f.fiber+sp:''}${used?` ・記録${used}回`:''}</div></div>${sel ? '' : foodDbActions('custom', f)}</${sel ? 'label' : 'div'}>`;
   }).join('');
 }
 
@@ -4670,7 +4903,7 @@ function onComboSearch(q) {
 }
 function renderComboResults(local) {
   const box=document.getElementById('comboResultsBox'); let html='';
-  if(local.length){html+=`<div class="rs-label">内蔵・カスタムDB</div>`;html+=local.map((f,i)=>`<div class="ri" onclick="addComboIngredient(${i})"><div><div class="ri-name">${f.name}<span class="badge badge-${f._src||'local'}">${SRC_LABEL[f._src||'local']}</span></div><div class="ri-sub">${f.per}gあたり P${f.p} F${f.f} C${f.c} 繊${r1(f.fiber||0)} 塩${r2(f.salt||0)}</div></div><div class="ri-cal">${f.cal}kcal</div></div>`).join('')}
+  if(local.length){html+=`<div class="rs-label">内蔵・カスタムDB</div>`;html+=local.map((f,i)=>`<div class="ri" onclick="addComboIngredient(${i})"><div><div class="ri-name">${f.name}<span class="badge badge-${f._src||'local'}">${SRC_LABEL[f._src||'local']}</span></div><div class="ri-sub">${f.per}${unitOf(f)}あたり P${f.p} F${f.f} C${f.c} 繊${r1(f.fiber||0)} 塩${r2(f.salt||0)}</div></div><div class="ri-cal">${f.cal}kcal</div></div>`).join('')}
   else {html+=`<div class="no-result">見つかりませんでした</div>`}
   box.innerHTML=html; box._local=local; box.style.display='block';
 }
@@ -4713,9 +4946,9 @@ function updateComboAmt(i, val) {
 function updateComboTotal() {
   const el = document.getElementById('comboTotal');
   if (!comboIngredients.length) { el.textContent = ''; return }
-  const tot = comboTotals(comboIngredients), w = comboIngredients.reduce((a, f) => a + (f.amount || 0), 0), net = Math.max(0, tot.c - tot.fiber);
-  const head = `合計 ${r1(w)}g ${ri(tot.cal)}kcal P${r1(tot.p)} F${r1(tot.f)} C${r1(tot.c)}（糖質${r1(net)}） 繊${r1(tot.fiber)}g 塩${r2(tot.salt)}g`;
-  el.innerHTML = `<div>${head}</div><details ${comboTotalOpen ? 'open' : ''} ontoggle="comboTotalOpen=this.open"><summary style="cursor:pointer;font-size:11px">全栄養素の合計と100gあたり</summary>${comboNutriTable(tot, w)}</details>`;
+  const tot = comboTotals(comboIngredients), cw = comboWeight(comboIngredients), w = cw.unknown.length ? null : cw.grams, net = Math.max(0, tot.c - tot.fiber);
+  const head = `合計 ${w == null ? '重さ不明（1人前あたりとして保存）' : r1(w) + 'g'} ${ri(tot.cal)}kcal P${r1(tot.p)} F${r1(tot.f)} C${r1(tot.c)}（糖質${r1(net)}） 繊${r1(tot.fiber)}g 塩${r2(tot.salt)}g`;
+  el.innerHTML = `<div>${head}</div><details ${comboTotalOpen ? 'open' : ''} ontoggle="comboTotalOpen=this.open"><summary style="cursor:pointer;font-size:11px">${w == null ? '全栄養素の合計' : '全栄養素の合計と100gあたり'}</summary>${comboNutriTable(tot, w)}${w == null ? `<div style="font-size:10px;color:var(--text-sub);margin-top:4px;line-height:1.5">${cw.unknown.map(fdEsc).join('、')}の重さ（1単位のg換算）が未設定のため、全体の重さと100gあたりは出しません。保存すると「1人前」の単位つき食品になります。</div>` : ''}</details>`;
 }
 function removeComboIngredient(i){comboIngredients.splice(i,1);comboOpen=new Set([...comboOpen].filter(x=>x!==i).map(x=>x>i?x-1:x));renderComboIngredients()}
 let comboReplaceIdx = null; // 入れ替え待ちの材料の位置（検索で選んだ食材に、量を引き継いで差し替える）
@@ -4740,13 +4973,13 @@ function comboValRow(label, val, unit) { return `<div>${label}</div><div style="
 function comboIngDetail(f) {
   const rows = [comboValRow('カロリー', ri(f._cal || 0), 'kcal'), comboValRow('タンパク質', r1(f._p || 0), 'g'), comboValRow('脂質', r1(f._f || 0), 'g'), comboValRow('炭水化物', r1(f._c || 0), 'g'), comboValRow('糖質', r1(Math.max(0, (f._c || 0) - (f._fiber || 0))), 'g')];
   COMBO_DETAIL_KEYS.forEach(k => { const g = MICRO_GOALS[k] || { label: COMBO_DETAIL_LABEL[k], unit: 'g' }; rows.push(comboValRow(COMBO_DETAIL_LABEL[k] || g.label, k === 'iron' || k === 'vitd' || k === 'vite' || k === 'salt' ? r2(f['_' + k] || 0) : r1(f['_' + k] || 0), g.unit)); });
-  return `<div style="font-size:10px;color:var(--text-sub);margin-bottom:3px">元のデータ: ${f.per}gあたり ${f.cal}kcal P${f.p} F${f.f} C${f.c}（入れた量 ${f.amount}g）</div><div class="ci-grid">${rows.join('')}</div>`;
+  return `<div style="font-size:10px;color:var(--text-sub);margin-bottom:3px">元のデータ: ${f.per}${unitOf(f)}あたり ${f.cal}kcal P${f.p} F${f.f} C${f.c}（入れた量 ${f.amount}${unitOf(f)}）</div><div class="ci-grid">${rows.join('')}</div>`;
 }
 function comboNutriTable(tot, weight) {
-  const per100 = weight > 0 ? 100 / weight : 0, row = (label, v, unit, d) => `<div>${label}</div><div style="text-align:right">${d === 2 ? r2(v) : r1(v)}${unit}</div><div style="text-align:right">${d === 2 ? r2(v * per100) : r1(v * per100)}${unit}</div>`;
-  const rows = [`<div style="font-size:10px"></div><div style="text-align:right;font-size:10px">合計</div><div style="text-align:right;font-size:10px">100gあたり</div>`, row('カロリー', tot.cal, 'kcal', 1), row('タンパク質', tot.p, 'g', 1), row('脂質', tot.f, 'g', 1), row('炭水化物', tot.c, 'g', 1), row('糖質', Math.max(0, tot.c - tot.fiber), 'g', 1)];
+  const noW = !(weight > 0), per100 = noW ? 0 : 100 / weight, row = (label, v, unit, d) => `<div>${label}</div><div style="text-align:right">${d === 2 ? r2(v) : r1(v)}${unit}</div>${noW ? '' : `<div style="text-align:right">${d === 2 ? r2(v * per100) : r1(v * per100)}${unit}</div>`}`;
+  const rows = [`<div style="font-size:10px"></div><div style="text-align:right;font-size:10px">合計</div>${noW ? '' : '<div style="text-align:right;font-size:10px">100gあたり</div>'}`, row('カロリー', tot.cal, 'kcal', 1), row('タンパク質', tot.p, 'g', 1), row('脂質', tot.f, 'g', 1), row('炭水化物', tot.c, 'g', 1), row('糖質', Math.max(0, tot.c - tot.fiber), 'g', 1)];
   COMBO_DETAIL_KEYS.forEach(k => { const g = MICRO_GOALS[k] || { label: COMBO_DETAIL_LABEL[k], unit: 'g' }; rows.push(row(COMBO_DETAIL_LABEL[k] || g.label, tot[k] || 0, g.unit, (k === 'iron' || k === 'vitd' || k === 'vite' || k === 'salt') ? 2 : 1)); });
-  return `<div class="ci-grid ci-grid3" style="margin-top:4px">${rows.join('')}</div>`;
+  return `<div class="ci-grid${noW ? '' : ' ci-grid3'}" style="margin-top:4px">${rows.join('')}</div>`;
 }
 function updateComboNutriLines() {   // 量の入力中に、DOMを作り直さず各材料の表示だけ更新する
   comboIngredients.forEach((f, j) => { const a = document.getElementById('cin' + j), b = document.getElementById('cid' + j); if (a) a.textContent = comboNutriLine(f); if (b) b.innerHTML = comboIngDetail(f); });
@@ -4755,7 +4988,7 @@ function renderComboIngredients() {
   const cont=document.getElementById('comboIngredients');
   if (comboReplaceIdx != null && !comboIngredients[comboReplaceIdx]) comboReplaceIdx = null;
   if(!comboIngredients.length){cont.innerHTML=`<div style="font-size:12px;color:var(--text-sub);padding:4px 0">食材を検索して追加してください</div>`;document.getElementById('comboTotal').textContent='';return}
-  cont.innerHTML=comboIngredients.map((f,i)=>`<div class="combo-ingredient"${comboReplaceIdx===i?' style="outline:2px solid #3266ad;border-radius:7px"':''}><span style="font-weight:500;flex:1">${fdEsc(f.name)}${comboReplaceIdx===i?' <span class="fd-badge" style="background:#3266ad;color:#fff">入れ替え待ち</span>':''}</span><input type="number" value="${f.amount}" min="1" style="width:50px;font-size:12px;padding:2px 5px;border:1px solid var(--border);border-radius:7px;background:var(--surface);color:var(--text);margin:0 6px" oninput="updateComboAmt(${i},this.value)"><span style="font-size:10px;color:var(--text-sub);margin-right:5px">g</span><button class="btn btn-sm" style="margin-right:4px" title="別の食材に入れ替え（量は引き継ぎ）" onclick="toggleComboReplace(${i})">⇄</button><button class="btn btn-sm btn-danger" onclick="removeComboIngredient(${i})">✕</button><div class="ci-n" id="cin${i}">${comboNutriLine(f)}</div><details class="ci-d" ${comboOpen.has(i) ? 'open' : ''} ontoggle="comboToggle(${i},this.open)"><summary>全栄養素</summary><div id="cid${i}">${comboIngDetail(f)}</div></details></div>`).join('');
+  cont.innerHTML=comboIngredients.map((f,i)=>`<div class="combo-ingredient"${comboReplaceIdx===i?' style="outline:2px solid #3266ad;border-radius:7px"':''}><span style="font-weight:500;flex:1">${fdEsc(f.name)}${comboReplaceIdx===i?' <span class="fd-badge" style="background:#3266ad;color:#fff">入れ替え待ち</span>':''}</span><input type="number" value="${f.amount}" min="0.1" step="any" style="width:50px;font-size:12px;padding:2px 5px;border:1px solid var(--border);border-radius:7px;background:var(--surface);color:var(--text);margin:0 6px" oninput="updateComboAmt(${i},this.value)"><span style="font-size:10px;color:var(--text-sub);margin-right:5px">${fdEsc(unitOf(f))}</span><button class="btn btn-sm" style="margin-right:4px" title="別の食材に入れ替え（量は引き継ぎ）" onclick="toggleComboReplace(${i})">⇄</button><button class="btn btn-sm btn-danger" onclick="removeComboIngredient(${i})">✕</button><div class="ci-n" id="cin${i}">${comboNutriLine(f)}</div><details class="ci-d" ${comboOpen.has(i) ? 'open' : ''} ontoggle="comboToggle(${i},this.open)"><summary>全栄養素</summary><div id="cid${i}">${comboIngDetail(f)}</div></details></div>`).join('');
   updateComboTotal();
 }
 function editComboFood(id) {
@@ -4792,7 +5025,6 @@ function saveComboFood() {
   if (!comboIngredients.length) { msg.className='status-msg status-err'; msg.textContent='食材を追加してください'; return }
 
   const tot = comboTotals(comboIngredients);
-  const totalAmt = comboIngredients.reduce((a,f) => a + f.amount, 0);
 
   const editId = btn.dataset.editId ? Number(btn.dataset.editId) : null;
 
@@ -4802,12 +5034,12 @@ function saveComboFood() {
   const catIn = sanitizeCategory(document.getElementById('comboCat').value);
   const foodData = {
     id: editId || Date.now(),
-    name, ...(yomi ? { yomi } : {}), per: r1(totalAmt), serving: r1(totalAmt),
+    name, ...(yomi ? { yomi } : {}), ...comboBasis(comboIngredients),
     cal: r1(tot.cal), p: r1(tot.p), f: r1(tot.f), c: r1(tot.c),
     ...Object.fromEntries(MICRO_KEYS.map(k => [k, microRound(k, tot[k])])),
     ingredients: comboIngredients.map(f => ({
       name: f.name, amount: f.amount,
-      per: f.per || 100, cal: f.cal, p: f.p, f: f.f, c: f.c,
+      per: f.per || 100, ...unitFields(f), cal: f.cal, p: f.p, f: f.f, c: f.c,
       ...Object.fromEntries(MICRO_KEYS.map(k => [k, f[k]||0])),
     })),
     digest: 'mixed',
@@ -4879,8 +5111,8 @@ function renderComboFoodList() {
       ${sel ? foodDbCheck('combo', f) : ''}
       <div style="flex:1;min-width:0">
         <div style="font-weight:500">${fdEsc(f.name)} ${foodDbBadge(f)}${editing === f.id ? ' <span class="fd-badge" style="background:#3266ad;color:#fff">編集中</span>' : ''}</div>
-        <div style="font-size:10px;color:var(--text-sub)">全量${f.per}gで ${ri(f.cal)}kcal P${r1(f.p)} F${r1(f.f)} C${r1(f.c)}${f.fiber?' 繊'+r1(f.fiber)+sp:''}${used?` ・記録${used}回`:''}</div>
-        <div style="font-size:10px;color:var(--text-sub)">${(f.ingredients||[]).map(i=>`${fdEsc(i.name)}(${i.amount}g)`).join('、')}</div>
+        <div style="font-size:10px;color:var(--text-sub)">全量${f.per}${unitOf(f)}で ${ri(f.cal)}kcal P${r1(f.p)} F${r1(f.f)} C${r1(f.c)}${f.fiber?' 繊'+r1(f.fiber)+sp:''}${used?` ・記録${used}回`:''}</div>
+        <div style="font-size:10px;color:var(--text-sub)">${(f.ingredients||[]).map(i=>`${fdEsc(i.name)}(${i.amount}${unitOf(i)})`).join('、')}</div>
       </div>
       ${sel ? '' : foodDbActions('combo', f)}
     </${sel ? 'label' : 'div'}>`;
@@ -5289,6 +5521,7 @@ function applyCloudData(data) {
   if (data.entries)     { entries     = data.entries; }
   if (data.exercises)   { exercises   = data.exercises; }
   if (data.strengthLog) { strengthLog = data.strengthLog; }
+  if (data.moodLog)     { moodLog     = data.moodLog; }
   if (data.customFoods) { customFoods = data.customFoods; }
   if (data.comboFoods)  { comboFoods  = data.comboFoods; }
   saveLocal();
@@ -5306,7 +5539,7 @@ function applyCloudData(data) {
   return needUpload;
 }
 function refreshViewsAfterCloud() {
-  ['renderRecord', 'renderCalendar', 'renderExerciseItems', 'renderStrengthItems', 'renderStrengthEval', 'renderGlycogenEval', 'renderCustomFoodList', 'renderComboFoodList', 'renderBmrPreview', 'renderActivityCard'].forEach(fn => { try { if (typeof window[fn] === 'function') window[fn](); else if (typeof eval('typeof ' + fn) === 'string' && eval('typeof ' + fn) === 'function') eval(fn + '()'); } catch (e) { /* 表示の更新失敗は無視 */ } });
+  ['renderRecord', 'renderCalendar', 'renderExerciseItems', 'renderStrengthItems', 'renderStrengthEval', 'renderGlycogenEval', 'renderMoodCard', 'renderMoodAnalysis', 'renderCustomFoodList', 'renderComboFoodList', 'renderBmrPreview', 'renderActivityCard'].forEach(fn => { try { if (typeof window[fn] === 'function') window[fn](); else if (typeof eval('typeof ' + fn) === 'string' && eval('typeof ' + fn) === 'function') eval(fn + '()'); } catch (e) { /* 表示の更新失敗は無視 */ } });
 }
 async function pullFromCloud() {
   if (!fbDb || !fbUser || fbSyncing) return;
@@ -5647,7 +5880,7 @@ function buildFullContext() {
       const s = sumEntries(dayEntries);
       lines.push(`${dateLabel(date)} [${Math.round(s.cal)}kcal P${r1(s.p)} F${r1(s.f)} C${r1(s.c)}]`);
       Object.entries(grouped[date]).forEach(([meal, foods]) => {
-        lines.push(`  ${meal}: ${foods.map(e => `${e.name}(${e.amount}g,${Math.round(e.cal)}kcal,id:${e.id})`).join('、')}`);
+        lines.push(`  ${meal}: ${foods.map(e => `${e.name}(${e.amount}${unitOf(e)},${Math.round(e.cal)}kcal,id:${e.id})`).join('、')}`);
       });
     });
   }
@@ -5732,7 +5965,8 @@ function executeAiCommands(commands, backupLabel) {
             date, meal,
             time:    item.time || nowTimeStr(),
             name:    item.name,
-            amount:  parseFloat(item.amount)  || 100,
+            amount:  parseFloat(item.amount)  || (aiUnitFields(item).unit ? 1 : 100),
+            ...aiUnitFields(item),
             cal:     parseFloat(item.cal)     || 0,
             p:       parseFloat(item.p)       || 0,
             f:       parseFloat(item.f)       || 0,
@@ -5803,7 +6037,8 @@ function executeAiCommands(commands, backupLabel) {
             date, meal,
             time:    item.time || nowTimeStr(),
             name:    item.name,
-            amount:  parseFloat(item.amount)  || 100,
+            amount:  parseFloat(item.amount)  || (aiUnitFields(item).unit ? 1 : 100),
+            ...aiUnitFields(item),
             cal:     parseFloat(item.cal)     || 0,
             p:       parseFloat(item.p)       || 0,
             f:       parseFloat(item.f)       || 0,
@@ -5849,7 +6084,7 @@ function executeAiCommands(commands, backupLabel) {
           log.push(`⚠️ 「${food.name}」は栄養値(cal/p/f/c)が指定されていないため登録しませんでした（0kcalの食品がDBに残るのを防ぐため）。もう一度、値を推定して登録を依頼してください`);
           return;
         }
-        const per = parseFloat(food.per) || 100;
+        const per = parseFloat(food.per) || (aiUnitFields(food).unit ? 1 : 100);
         const aiYomi = sanitizeYomi(food.yomi);
         const aiFa = sanitizeFa(food.fa), aiAa = sanitizeAa(food.aa);
         const aiServing = parseFloat(food.serving);
@@ -5861,7 +6096,8 @@ function executeAiCommands(commands, backupLabel) {
           ...(typeof food.tags === 'string' && food.tags.trim() ? { tags: food.tags.trim().slice(0, 200) } : {}),
           ...(() => { const c = sanitizeCategory(food.category) || guessFoodCategory(food.name); return c ? { category: c } : {}; })(),
           per,
-          ...(aiServing > 0 ? { serving: aiServing } : {}),
+          ...(aiServing > 0 && !aiUnitFields(food).unit ? { serving: aiServing } : {}),
+          ...aiUnitFields(food),
           cal:     parseFloat(food.cal)     || 0,
           p:       parseFloat(food.p)       || 0,
           f:       parseFloat(food.f)       || 0,
@@ -5874,7 +6110,7 @@ function executeAiCommands(commands, backupLabel) {
           _src:    'ai',
         };
         customFoods.push(newFood);
-        log.push(`📦 カスタム食品「${food.name}」を登録（${per}gあたり ${Math.round(newFood.cal)}kcal）`);
+        log.push(`📦 カスタム食品「${food.name}」を登録（${per}${unitOf(newFood)}あたり ${Math.round(newFood.cal)}kcal）`);
       });
       saveCustom();
       changed = true;
@@ -5978,7 +6214,7 @@ function executeAiCommands(commands, backupLabel) {
           log.push('⚠️ 対象の記録が見つからないため、複合食品として登録できませんでした');
         } else {
           comboFoods.push(buildComboFromEntries(srcs, name, cmd.category));
-          log.push(`📦 「${name}」を${srcs.length}件の記録（合計${r1(totalAmt)}g）から複合食品として登録`);
+          { const cw = comboWeight(srcs); log.push(`📦 「${name}」を${srcs.length}件の記録（${cw.unknown.length ? '重さ不明・1人前あたり' : '合計' + r1(cw.grams) + 'g'}）から複合食品として登録`); }
           if (deleteOriginals) {
             const srcIds = new Set(srcs.map(e => e.id));
             entries = entries.filter(e => !srcIds.has(e.id));
@@ -6213,8 +6449,9 @@ function editFoodsMatch(target) {
 // 複合食品を材料から再計算する（保存画面と同じ方式: 基準量=材料の総重量、合計は材料の実量から）
 function recomputeComboFromIngredients(food) {
   const ings = food.ingredients, tot = comboTotals(ings.map(ing => comboScaled(ing, ing.amount)));
-  const oldPer = food.per, newPer = r1(ings.reduce((a, ing) => a + Math.max(0, ing.amount || 0), 0));
-  food.per = newPer; if (!food.serving || food.serving === oldPer) food.serving = newPer;
+  const b = comboBasis(ings), oldPer = food.per;
+  if (b.unit) { food.per = 1; food.unit = b.unit; delete food.serving; }   // 重さ不明の材料がある → 「1人前」の単位つき
+  else { food.per = b.per; delete food.unit; delete food.gPerUnit; if (!food.serving || food.serving === oldPer) food.serving = b.per; }
   ['cal', 'p', 'f', 'c'].forEach(k => { food[k] = r1(tot[k]); });
   MICRO_KEYS.forEach(k => { food[k] = microRound(k, tot[k]); });
 }
@@ -6222,7 +6459,8 @@ function editFoodOne(kind, food, ops) {
   const before = {}; ops.forEach(o => { before[o.field] = food[o.field] || 0; });
   const hasIng = kind === 'combo' && Array.isArray(food.ingredients) && food.ingredients.length > 0;
   ops.forEach(o => {
-    const k = o.field, per = food.per || 100, old = food[k] || 0;
+    const k = o.field, per = isUnitFood(food) ? (food.gPerUnit > 0 ? (food.per || 1) * food.gPerUnit : null) : (food.per || 100), old = food[k] || 0;
+    if (per == null && (o.mode === 'add_per100' || o.mode === 'set_per100')) return;   // 重さ不明の単位つき食品は100gあたりで指定できない
     let nv = old;
     if (o.mode === 'mul') nv = old * o.value;
     else if (o.mode === 'add_per100') nv = old + o.value * per / 100;
@@ -6391,7 +6629,7 @@ function searchFoodDbForAi(query) {
     const src = srcLabel[f._src] || f._src || '';
     const extras = [];
     MICRO_KEYS.forEach(k => { if (f[k] && MICRO_GOALS[k]) extras.push(`${MICRO_GOALS[k].label}${f[k]}${MICRO_GOALS[k].unit}`); });
-    return `${f.name}（${src}・${f.per}gあたり ${f.cal}kcal P${f.p} F${f.f} C${f.c}${extras.length ? ' ' + extras.join(' ') : ''}）`;
+    return `${f.name}（${src}・${f.per}${unitOf(f)}あたり ${f.cal}kcal P${f.p} F${f.f} C${f.c}${extras.length ? ' ' + extras.join(' ') : ''}）`;
   }).join('\n');
 }
 // AI応答テキストから操作コマンドのJSONを取り出す（Geminiは```json以外の形式でも返すことがある）
@@ -6807,6 +7045,7 @@ JSONブロックは必ず \`\`\`json で始め \`\`\` で終わること。他�
 - amount は必ず正の数値。単位はg（人前ではなくg換算で記入）
 - 複数の食品を同じ meal に追加する場合は items 配列を使い、コマンドは1つにまとめる
 - 4件以上をまとめて登録する依頼では、応答が長いと時間切れになるため、各食品は cal/p/f/c・fiber・salt とユーザーが示した項目だけにして、他のミクロ栄養素・yomi は省略してよい（このときも聞き返さない）
+- 重さ(g)が分からない食品（外食の1人前・寿司1貫・1個売りなど）は、g換算を推定せず、unit（貫/個/皿/人前/杯/切れ/本/枚/パック/袋/缶）を指定し、per を 1（その単位1つあたりの栄養）、amount をその単位の数にする。1単位のgが分かれば gPerUnit も付ける
 - add と add_custom_food を混同しない。食べた記録は add、DBへの保存は add_custom_food
 - register_logged_food / register_combo_from_log / combo_food_from_log の entry_id は必ずコンテキストの食事記録に実在する id を使う。id が見つからない・該当日が直近14日の詳細範囲外の場合は無理に実行せず、message で「id特定できないため対応できません」と案内する
 - register_combo_from_log の name は必ずコンテキストの【カスタム食品】一覧と重複しないこと。似た名前になりそうな場合は「（自家製）」「（〇月〇日）」等を付けて区別する

@@ -511,6 +511,28 @@
     .ci-title { font-size: 13px; font-weight: 600; }
     .ci-food { font-size: 11px; color: var(--text-sub); padding: 1px 0; }
     .custom-item { background: var(--surface2); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 9px 11px; display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-size: 13px; }
+    .mood-card { padding: 11px 12px; margin-bottom: 10px; }
+    .mood-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; margin-bottom: 6px; }
+    .mood-st { font-size: 10px; padding: 2px 8px; border-radius: 10px; background: var(--surface2); color: var(--text-sub); }
+    .mood-st.done { background: var(--accent); color: #fff; }
+    .mood-sec { border-top: 1px solid var(--border); padding: 6px 0 2px; }
+    .mood-sec > summary { cursor: pointer; font-size: 13px; font-weight: 600; padding: 4px 0; }
+    .mood-done { font-size: 10px; color: var(--accent); margin-left: 4px; }
+    .mood-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 0; }
+    .mood-l { font-size: 12px; flex: 1 1 40%; min-width: 0; }
+    .mood-l small { display: block; font-size: 9px; color: var(--text-sub); font-weight: 400; }
+    .mood-chips { display: flex; gap: 4px; flex: 1 1 56%; }
+    .mood-chip { flex: 1 1 0; min-width: 0; height: 34px; border-radius: 8px; border: 1.5px solid var(--border); background: var(--surface); color: var(--text); font-size: 13px; padding: 0; }
+    .mood-chip.on { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; }
+    .mood-sel { flex: 1 1 56%; min-width: 0; height: 34px; border-radius: 8px; border: 1.5px solid var(--border); background: var(--surface); color: var(--text); font-size: 12px; padding: 0 6px; }
+    .mood-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+    .mood-tag { padding: 6px 10px; border-radius: 14px; border: 1.5px solid var(--border); background: var(--surface); color: var(--text); font-size: 12px; }
+    .mood-tag.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .mood-memo { width: 100%; margin-top: 8px; border: 1.5px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); font-size: 13px; padding: 6px 8px; box-sizing: border-box; }
+    #csvCopyInfo { margin-top: 8px; }
+    .csv-info { font-size: 11px; color: var(--text-sub); line-height: 1.6; }
+    .csv-info code { font-size: 10px; word-break: break-all; }
+    .csv-parts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
     .csv-out { display: flex; gap: 8px; }
     .csv-out + .csv-out { margin-top: 8px; }
     .csv-out .btn:first-child { flex: 1; }
@@ -726,6 +748,9 @@
         </div>
       </details>
 
+      <!-- 今日の調子（朝・夜） -->
+      <div id="moodCard"></div>
+
       <!-- ⑥ 運動ブロック -->
       <div class="exercise-block" id="exerciseBlock">
         <div class="meal-block-header">
@@ -824,6 +849,10 @@
       <div class="sl">グリコーゲン推定（肝臓・筋肉）</div>
       <div class="card" style="padding:13px;margin-bottom:8px" id="glycogenEval"></div>
 
+      <!-- 調子と食事の分析 -->
+      <div class="sl">調子と食事の分析（実験的）</div>
+      <div class="card" style="padding:13px;margin-bottom:8px" id="moodAnalysis"></div>
+
       <!-- ビタミンD ストック推定 -->
       <div id="vitdStockWrap" style="display:none">
         <div class="sl">ビタミンD ストック推定（実験的機能）</div>
@@ -919,7 +948,7 @@
       <div id="csSinglePanel">
         <div class="card">
           <div class="sl">基本栄養素</div>
-          <div class="row"><div class="field" style="flex:3"><label>食品名</label><input type="text" id="csFoodName" placeholder="自家製プロテインバー など"></div><div class="field"><label>基準量(g)</label><input type="number" id="csPer" value="100" min="1"></div><div class="field"><label>1食分(g・任意)</label><input type="number" id="csServing" placeholder="空欄" step="1"></div></div>
+          <div class="row"><div class="field" style="flex:3"><label>食品名</label><input type="text" id="csFoodName" placeholder="自家製プロテインバー など"></div><div class="field"><label id="csPerLbl">基準量(g)</label><input type="number" id="csPer" value="100" min="0.1" step="any"></div><div class="field"><label>単位</label><select id="csUnit" onchange="onCsUnitChange()"><option value="g">g（重さ）</option><option value="貫">貫</option><option value="個">個</option><option value="皿">皿</option><option value="人前">人前</option><option value="杯">杯</option><option value="切れ">切れ</option><option value="本">本</option><option value="枚">枚</option><option value="パック">パック</option><option value="袋">袋</option><option value="缶">缶</option><option value="__other">その他…</option></select><input type="text" id="csUnitOther" maxlength="6" placeholder="単位名" style="display:none" oninput="onCsUnitChange()"></div><div class="field"><label id="csServLbl">1食分(g・任意)</label><input type="number" id="csServing" placeholder="空欄" step="1"></div></div>
           <div class="row"><div class="field" style="flex:2"><label>読み（任意・ひらがな可）</label><input type="text" id="csFoodYomi" placeholder="空欄なら自動推定" autocomplete="off"></div><div class="field" style="flex:1.4"><label>カテゴリ（任意）</label><input type="text" id="csCat" list="foodCatList" placeholder="空欄なら自動" autocomplete="off"></div></div>
           <div class="macro-row"><div class="field"><label>kcal</label><input type="number" id="csCal" placeholder="0" step="0.1"></div><div class="field"><label>P(g)</label><input type="number" id="csP" placeholder="0" step="0.1"></div><div class="field"><label>F(g)</label><input type="number" id="csF" placeholder="0" step="0.1"></div><div class="field"><label>C(g)</label><input type="number" id="csC" placeholder="0" step="0.1"></div></div>
           <div class="sl" style="margin-top:6px">ミクロ栄養素（任意）</div>
@@ -999,6 +1028,8 @@
         <div class="csv-out"><button class="btn btn-primary" onclick="exportCSV()">📥 CSVダウンロード</button><button class="btn" onclick="exportCSV('copy')" title="クリップボードにコピー">📋 コピー</button></div>
         <div class="csv-out"><button class="btn" onclick="exportDailyCSV()">📥 日別CSV（TDEE・収支）</button><button class="btn" onclick="exportDailyCSV('copy')" title="クリップボードにコピー">📋 コピー</button></div>
         <div class="csv-out"><button class="btn" onclick="exportStrengthCSV()">📥 筋トレCSV（セット・週別部位ボリューム）</button><button class="btn" onclick="exportStrengthCSV('copy')" title="クリップボードにコピー">📋 コピー</button></div>
+        <div class="csv-out"><button class="btn" onclick="exportMoodCSV()">📥 調子CSV（朝・夜の記録）</button><button class="btn" onclick="exportMoodCSV('copy')" title="クリップボードにコピー">📋 コピー</button></div>
+        <div id="csvCopyInfo"></div>
         <textarea class="csv-area" id="csvCopyArea" readonly style="display:none;margin-top:8px" aria-label="コピー用のCSV"></textarea>
       </div>
       <div class="card">
@@ -1047,6 +1078,7 @@
         <div class="row"><div class="field"><label>性別</label><select id="pSex" onchange="saveProfile()"><option value="male">男性</option><option value="female">女性</option></select></div><div class="field"><label>年齢</label><input type="number" id="pAge" value="30" min="10" max="99" onchange="saveProfile()"></div></div>
         <div class="row"><div class="field"><label>身長 (cm)</label><input type="number" id="pHeight" value="170" min="100" max="220" step="0.1" onchange="saveProfile()"></div><div class="field"><label>体重 (kg)</label><input type="number" id="pWeight" value="65" min="20" max="200" step="0.1" onchange="saveProfile()"></div></div>
         <div class="row"><div class="field"><label>体脂肪率 (%) — 任意</label><input type="number" id="pBF" placeholder="例: 20" min="3" max="60" step="0.1" onchange="saveProfile()"></div></div>
+        <div class="row"><div class="field"><label>食品を選んだときの初期量</label><select id="pDefAmt" onchange="saveProfile()"><option value="last">前回の量（なければ1食分）</option><option value="serving">1食分（なければ前回の量）</option></select></div></div>
       </div>
       <div class="card">
         <div class="sl">基礎代謝(BMR)の計算式</div>
@@ -1303,6 +1335,7 @@
 </script>
 <script src="foods-db.js"></script>
 <script src="strength-model.js"></script>
+<script src="mood-model.js"></script>
 <script src="glycogen-model.js"></script>
 <script src="app.js"></script>
 </body>
