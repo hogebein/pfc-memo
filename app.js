@@ -1,9 +1,15 @@
 // ── 正規化 ──
+// 検索用の正規化。NFKC で全角英数・半角カナ（ﾁｷﾝ→チキン）・濁点が別文字になった形（コピペ由来）などを統一し、
+// ラテン文字のアクセントは外す（café=cafe, Müsli=musli, crème brûlée=creme brulee）。ひらがなはカタカナに寄せる
+const LATIN_SPECIAL = { 'ß': 'ss', 'æ': 'ae', 'œ': 'oe', 'ø': 'o', 'đ': 'd', 'ł': 'l', 'ð': 'd', 'þ': 'th', 'ı': 'i' };
 function normalize(s) {
-  return s.toLowerCase()
+  return String(s == null ? '' : s).normalize('NFKC').toLowerCase()
+    .replace(/[\u00C0-\u024F\u1E00-\u1EFF]/g, ch => LATIN_SPECIAL[ch] || ch.normalize('NFD').replace(/[\u0300-\u036f]/g, ''))
     .replace(/[\u3041-\u3096]/g, c => String.fromCharCode(c.charCodeAt(0) + 0x60))
     .replace(/[Ａ-Ｚａ-ｚ０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
 }
+// 空白・ハイフン・記号などの区切りを取り除いた形（"whey protein" と "Whey-Protein"、"choc chip" と "choc-chip" を同じに扱う用）
+function compactSearch(s) { return String(s || '').replace(/[\s\u3000\-_‐–—―・･·.,，、。:：;；/／\\()（）\[\]［］【】「」『』〈〉<>{}｛｝'"“”‘’`´!！?？&＆+＋*＊#＃%％~〜～|｜@＠=＝^＾$＄€¥]/g, ''); }
 
 // ── ミクロ栄養素目標 ──
 // goal: 推奨量/目安量（RDA/AI）　ul: 耐容上限量（日本人の食事摂取基準 2020年版、成人の目安値）
@@ -484,7 +490,9 @@ function guessYomi(name) {
 function withSearchFields(f, src) {
   const yomi = normalize(f.yomi || guessYomi(f.name));
   const nameN = normalize(f.name);
-  f._search = nameN + ' ' + yomi + ' ' + normalize(f.tags || '') + ' ' + (f.en || '').toLowerCase();
+  f._search = nameN + ' ' + yomi + ' ' + normalize(f.tags || '') + ' ' + normalize(f.en || '');
+  f._nameC = compactSearch(nameN);   // 名前から区切りを除いた形
+  f._compact = [nameN, yomi, normalize(f.tags || ''), normalize(f.en || '')].map(compactSearch).join('|');   // 項目をまたいだ誤一致を避けるため '|' で区切る（検索語からは '|' が除かれる）
   const kana = kanaOnly(yomi + ' ' + nameN + ' ' + normalize(f.tags || '')); // 読みを先頭に置く（前方一致の判定用）
   f._kana = looseKana(kana);          // 長音・ウ/オ・ヲなどのゆらぎだけ吸収
   f._kanaU = looseKana(kana, true);   // さらに濁点・半濁点も無視（rendaku: 豆腐=トウフ/ドウフ 等）
@@ -548,7 +556,17 @@ try { errorLog = JSON.parse(localStorage.getItem('pfcErrorLog') || '[]'); } catc
 // AIへの操作依頼が失敗した時に「理由が何も表示されない」ことがある問題への対応。
 // チャット欄への一時的な表示だけでなく、後から見返せる・書き出せる形で永続化しておく。
 function logError(context, message, detail) {
-  errorLog.push({ id: Date.now() + Math.random(), time: new Date().toISOString(), context, message: String(message || ''), detail: detail ? String(detail).slice(0, 1000) : '' });
+  const msg = String(message || ''), det = detail ? String(detail).slice(0, 1500) : '';
+  // 直近に同じ内容（種別・メッセージが同じ）があり、10分以内ならまとめる（×回数と最終発生時刻を更新）。再試行や連続失敗で行が増えるのを防ぐ
+  const nowMs = Date.now();
+  const dupIdx = (() => { for (let i = errorLog.length - 1; i >= Math.max(0, errorLog.length - 5); i--) { const e = errorLog[i]; if (e.context === context && e.message === msg && nowMs - new Date(e.lastTime || e.time).getTime() < 600000) return i; } return -1; })();
+  if (dupIdx >= 0) {
+    const e = errorLog.splice(dupIdx, 1)[0];
+    e.count = (e.count || 1) + 1; e.lastTime = new Date().toISOString(); if (det) e.detail = det;
+    errorLog.push(e);
+  } else {
+    errorLog.push({ id: Date.now() + Math.random(), time: new Date().toISOString(), context, message: msg, detail: det });
+  }
   if (errorLog.length > 200) errorLog = errorLog.slice(-200); // 肥大化対策
   try { localStorage.setItem('pfcErrorLog', JSON.stringify(errorLog)); } catch (e) {}
   renderErrorLogPanel();
@@ -559,7 +577,7 @@ function clearErrorLog() {
   renderErrorLogPanel();
 }
 function exportErrorLog() {
-  const lines = errorLog.slice().reverse().map(e => `[${e.time}] ${e.context}: ${e.message}${e.detail ? '\n  詳細: ' + e.detail : ''}`);
+  const lines = errorLog.slice().reverse().map(e => `[${e.time}] ${e.context}: ${e.message}${e.count > 1 ? `（×${e.count}回、最終 ${e.lastTime}）` : ''}${e.detail ? '\n  詳細: ' + e.detail : ''}`);
   const blob = new Blob([lines.length ? lines.join('\n\n') : 'エラーログはありません'], { type: 'text/plain' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -572,7 +590,7 @@ function renderErrorLogPanel() {
   if (!errorLog.length) { box.innerHTML = '<div style="font-size:12px;color:var(--text-sub)">記録されたエラーはありません</div>'; return; }
   box.innerHTML = errorLog.slice(-5).reverse().map(e =>
     `<div style="font-size:11px;padding:6px 2px;border-bottom:1px solid var(--border)">
-      <div style="color:var(--text-sub)">${e.time.replace('T',' ').slice(0,16)}・${e.context}</div>
+      <div style="color:var(--text-sub)">${(e.lastTime || e.time).replace('T',' ').slice(0,16)}・${e.context}${e.count > 1 ? ` ×${e.count}` : ''}</div>
       <div>${e.message}</div>
     </div>`
   ).join('');
@@ -656,7 +674,7 @@ function saveLocal() {
 let cloudDirty = false, cloudStatus = 'idle', _cloudInFlight = false, _cloudRequeue = false, _cloudRetryTimer = null, _cloudRetryCount = 0, _cloudLastError = '';
 let CLOUD_RETRY_MS = [5000, 15000, 60000, 180000];
 let _lastCloudStamp = '', _lastForegroundPull = 0;   // クラウド上のデータの updatedAt（最後に確認した値）と、前面復帰時の読み込み時刻
-const CLOUD_DOC_WARN_BYTES = 800000, CLOUD_DOC_MAX_BYTES = 1000000;   // Firestoreの1ドキュメントは1MiBまで
+const CLOUD_DOC_WARN_BYTES = 800000, CLOUD_DOC_MAX_BYTES = 1000000, CLOUD_LIMIT_KB = Math.round(1000000 / 1024);   // Firestoreの1ドキュメントは1MiBまで
 // 記録が増えると1ドキュメントが1MiBに近づくため、一定サイズを超えたら gzip+base64 に圧縮して保存する（読み込み側は圧縮の有無を自動判別。圧縮が使えない端末は従来どおり）
 const CLOUD_ZIP_THRESHOLD = 400000;
 let _cloudVer = 0;   // 変更のたびに増やす。送信が終わったとき「送信中に新しい変更が入っていないか」を判定して、未送信フラグを誤って下げないために使う
@@ -693,7 +711,7 @@ function setCloudStatus(st, detail) {
   el.title = label + (detail ? `：${detail}` : ''); el.dataset.state = st;
 }
 function cloudDotTap() {
-  const label = { synced: '同期済みです' + (_cloudLastKB ? `（クラウド上 ${_cloudLastKB}KB / 上限1024KB）` : ''), syncing: '同期中です…', pending: '未送信の変更があります。再試行します', error: '同期に失敗しています。再試行します' + (_cloudLastError ? `（${_cloudLastError}）` : ''), offline: 'オフラインです。接続後に同期します' }[cloudStatus] || '';
+  const label = { synced: '同期済みです' + (_cloudLastKB ? `（クラウド上 ${_cloudLastKB}KB / 上限${CLOUD_LIMIT_KB}KB）` : ''), syncing: '同期中です…', pending: '未送信の変更があります。再試行します', error: '同期に失敗しています。再試行します' + (_cloudLastError ? `（${_cloudLastError}）` : ''), offline: 'オフラインです。接続後に同期します' }[cloudStatus] || '';
   if (cloudDirty && !_cloudInFlight) saveToCloud();
   if (label && typeof showToast === 'function') showToast(label);
 }
@@ -702,13 +720,14 @@ function scheduleCloudRetry() {
   const ms = CLOUD_RETRY_MS[Math.min(_cloudRetryCount, CLOUD_RETRY_MS.length - 1)]; _cloudRetryCount++;
   _cloudRetryTimer = setTimeout(() => { if (cloudDirty && !_cloudInFlight) saveToCloud(); }, ms);
 }
-function logCloudError(msg, detail) {   // 同じ内容のエラーは10分に1回だけ記録する（再試行で履歴が埋まらないように）
+function logCloudError(msg, detail, context) {   // 同じ内容のエラーは10分に1回だけ記録する（再試行で履歴が埋まらないように）
   const now = Date.now(); if (_cloudLastLogged.msg === msg && now - _cloudLastLogged.t < 600000) return;
-  _cloudLastLogged = { msg, t: now }; logError('クラウド保存', msg, detail || '');
+  _cloudLastLogged = { msg, t: now }; logError(context || 'クラウド保存', msg, detail || '');
 }
 async function saveToCloud() {
   if (!fbDb || !fbUser) return;
   cloudDirty = true;
+  if (_pullFailedAtStart) { pendingCloudSave = true; return; }   // 読み込みの再試行中は送らない（他の端末の新しい内容を手元の古い内容で上書きしないため）
   if (_cloudInFlight) { _cloudRequeue = true; return; }
   _cloudInFlight = true; clearTimeout(_cloudRetryTimer); setCloudStatus('syncing');
   let retry = false, giveUp = false;
@@ -724,11 +743,20 @@ async function saveToCloud() {
     }
     _cloudLastKB = Math.round(stored / 1024);
     if (stored > CLOUD_DOC_MAX_BYTES) { // 1MiBを超えると保存できない。以前は黙って失敗していた
-      _cloudLastError = `データが大きすぎます（${Math.round(stored / 1024)}KB / 上限1024KB）`;
+      _cloudLastError = `データが大きすぎます（${Math.round(stored / 1024)}KB / 上限${CLOUD_LIMIT_KB}KB）`;
       logCloudError(_cloudLastError, docObj === payload ? '圧縮に対応していない端末です。ブラウザを更新するか、古い記録を整理してください' : '古い記録のCSV出力・整理、またはデータの分割保存が必要です');
       giveUp = true; return;
     }
-    if (stored > CLOUD_DOC_WARN_BYTES && !_cloudWarnedSize) { _cloudWarnedSize = true; logError('クラウド保存', `クラウドのデータが上限に近づいています（${Math.round(stored / 1024)}KB / 上限1024KB）`, ''); }
+    if (stored > CLOUD_DOC_WARN_BYTES && !_cloudWarnedSize) {
+      _cloudWarnedSize = true;
+      const head = `クラウドのデータが上限に近づいています（${Math.round(stored / 1024)}KB / 上限${CLOUD_LIMIT_KB}KB）`;
+      // 何が大きいか・あと何日分かも一緒に残す（保存処理は待たせない）
+      cloudSizeReport().then(r => {
+        const top = r.parts.slice().sort((a, b) => b.bytes - a.bytes).slice(0, 3).map(p => `${p.label} ${Math.round(p.bytes / 1024)}KB`).join(' / ');
+        const pace = r.perDay > 0 ? `増加ペース 約${(r.perDay / 1024).toFixed(1)}KB/日（${r.daysLeft > 3650 ? '上限まで十分な余裕' : `上限まで約${Math.round(r.daysLeft)}日`}）` : '';
+        logError('クラウド保存', head, `内訳(元データ): ${top}${pace ? '\n' + pace : ''}\n${r.compressed ? '圧縮して保存しています' : '圧縮されていません'}`);
+      }).catch(() => logError('クラウド保存', head, ''));
+    }
     await setDoc(doc(fbDb, 'users', fbUser.uid), docObj);
     _cloudRetryCount = 0; _cloudLastError = ''; _lastCloudStamp = payload.updatedAt;
     if (!_cloudRequeue && _cloudVer === ver) cloudDirty = false;
@@ -741,7 +769,7 @@ async function saveToCloud() {
     if (giveUp) setCloudStatus('error', _cloudLastError);   // 再試行しても直らないので、エラー表示のまま残す（次の変更時にもう一度試す）
     else if (retry) { setCloudStatus(navigator.onLine === false ? 'offline' : 'error', _cloudLastError); scheduleCloudRetry(); }
     else if (cloudDirty) { setCloudStatus('syncing'); }
-    else setCloudStatus('synced', _cloudLastKB ? `クラウド上 ${_cloudLastKB}KB / 上限1024KB` : '');
+    else setCloudStatus('synced', _cloudLastKB ? `クラウド上 ${_cloudLastKB}KB / 上限${CLOUD_LIMIT_KB}KB` : '');
     if (_cloudRequeue && !retry && !giveUp) { _cloudRequeue = false; saveToCloud(); }
     else _cloudRequeue = false;
   }
@@ -1753,10 +1781,10 @@ function queryVariants(query) {
   const norm = normalize(raw);
   let roma = null, romaU = null, kana = null, kanaU = null;
   const k = romajiToKana(raw);
-  if (k && k.replace(/ー/g, '').length >= 2) { roma = looseKana(k); romaU = looseKana(k, true); }
+  if (k && k.replace(/ー/g, '').length >= 2) { roma = looseKana(k); romaU = raw.length >= 3 ? looseKana(k, true) : null; }   // 濁点まで無視する照合は3文字以上の入力だけ（短い入力だと無関係な食品が混ざるため）
   // かな入力でも、長音・ウ/オ・濁点の表記ゆれ（とうふ/トーフ、やきざかな/ヤキサカナ）は吸収して当てる
-  if (/^[\u30A1-\u30FA\u30FC]{2,}$/.test(norm)) { kana = looseKana(norm); kanaU = looseKana(norm, true); }
-  return { raw, norm, roma, romaU, kana, kanaU };
+  if (/^[\u30A1-\u30FA\u30FC]{2,}$/.test(norm)) { kana = looseKana(norm); kanaU = norm.length >= 3 ? looseKana(norm, true) : null; }
+  return { raw, norm, roma, romaU, kana, kanaU, qC: compactSearch(norm), toks: norm.split(/[\s\u3000\-_・,，、/／]+/).filter(Boolean) };
 }
 // 読み(_kana/_kanaU)との照合。読みの先頭一致 > 読み内の語頭一致 > 部分一致。濁点まで無視した一致は低めに評価
 function kanaTier(kn, q, hi, mid, lo) {
@@ -1775,20 +1803,62 @@ function searchScore(food, query, qv) {
   qv = qv || queryVariants(q);
   const s=food._search||'', nameNorm=normalize(food.name), qNorm=qv.norm;
   let score = kanaScore(food, qv);
-  if (nameNorm===qNorm||s.startsWith(qNorm)) return 100;
+  if (nameNorm===qNorm) return 120;   // 名前が完全に一致する食品は、前方一致（「卵」に対する「卵白」など）より必ず上
+  { const k0 = (food._kana || '').split(' ')[0]; if (k0 && (k0 === qv.kana || k0 === qv.roma)) return 110; }   // 読みが完全に一致する食品（「たまご」→ 卵）も、部分一致（「ゆでたまご」）より上
+  if (s.startsWith(qNorm)) return 100;
   if (nameNorm.includes(qNorm)) return Math.max(score, 90);
+  // 区切り（空白・ハイフン・記号）の違いを無視した照合: "whey protein" → Whey-Protein Isolate / "wheyprotein" / "choc chip" → Choc-chip
+  const qC = qv.qC != null ? qv.qC : compactSearch(qNorm), nameC = food._nameC != null ? food._nameC : compactSearch(nameNorm);
+  if (qC.length >= 2) {
+    if (nameC === qC) return Math.max(score, 100);
+    if (nameC.startsWith(qC)) return Math.max(score, 95);
+    if (nameC.includes(qC)) return Math.max(score, 88);
+  }
   if (s.includes(qNorm)) return Math.max(score, 70);
-  const en=(food.en||'').toLowerCase();
-  if (en===q) return Math.max(score, 85); if (en.startsWith(q)) return Math.max(score, 80); if (en.includes(q)) return Math.max(score, 65);
+  const en=normalize(food.en||'');
+  if (en===qNorm) return Math.max(score, 85); if (en.startsWith(qNorm)) return Math.max(score, 80); if (en.includes(qNorm)) return Math.max(score, 65);
+  if (qC.length >= 2 && (food._compact || '').includes(qC)) return Math.max(score, 66);   // 読み・タグ・英名でも区切り違いを吸収
+  // 語順の違い: "yogurt greek" → Greek Yogurt、"チョコ whey" → ＷＨＥＹ プロテイン チョコ（空白などで区切った語がすべて含まれていれば一致）
+  const toks = qv.toks || qNorm.split(/[\s\u3000\-_・,，、/／]+/).filter(Boolean);
+  if (toks.length >= 2 && toks.every(tk => s.includes(tk))) return Math.max(score, 76);
   if (score) return score;
-  let qi=0; for(let i=0;i<s.length&&qi<qNorm.length;i++) if(s[i]===qNorm[qi]) qi++;
-  if (qi===qNorm.length) return 30;
+  // 飛び飛び一致（打ち間違い救済）: 3文字以上で、一致した文字が「入力の長さの2倍」以内の近い範囲に収まるときだけ。
+  // 以前は食品が増えるほど、名前・読み・タグ全体のどこかに文字が散らばっているだけの無関係な食品（ブランド名の長い食品など）が検索結果の枠を埋めていた
+  if (qNorm.length >= 3) {
+    const maxSpan = qNorm.length * 2;
+    for (let st = s.indexOf(qNorm[0]); st >= 0 && st < s.length; st = s.indexOf(qNorm[0], st + 1)) {
+      let qi = 0, last = st;
+      for (let i = st; i < s.length && qi < qNorm.length && i - st < maxSpan; i++) if (s[i] === qNorm[qi]) { qi++; last = i; }
+      if (qi === qNorm.length && last - st + 1 <= maxSpan) return 30;
+    }
+  }
   return 0;
 }
+// 直近120日によく記録している食品ほど、同点のときに上に出す（食品数が増えても、普段使うものが埋もれないように）
+function foodUsageCounts() {
+  const since = toDateStr(new Date(Date.now() - 120 * 86400000)), m = new Map();
+  entries.forEach(e => { if (String(e.date) >= since) { const k = normFoodName(e.name); m.set(k, (m.get(k) || 0) + 1); } });
+  return m;
+}
+// 食品を検索して並べる。順序: スコア → よく使う食品 → カスタム/複合(自分で登録したもの) → 名前の短い方 → DB内の順
+// 強い一致（名前に含まれる等）があるときは、弱い一致（読みが似ているだけ・飛び飛び一致）で枠を埋めない
+function rankFoods(q, limit) {
+  if (!String(q || '').trim()) return [];
+  const qv = queryVariants(q), scored = [];
+  getAllFoods().forEach((f, i) => { const sc = searchScore(f, q, qv); if (sc > 0) scored.push({ f, sc, i }); });
+  if (!scored.length) return [];
+  const best = Math.max(...scored.map(x => x.sc)), cutoff = best >= 90 ? 60 : best >= 60 ? 40 : 0;
+  const use = foodUsageCounts();
+  return scored.filter(x => x.sc >= cutoff).sort((a, b) =>
+      b.sc - a.sc
+      || (use.get(normFoodName(b.f.name)) || 0) - (use.get(normFoodName(a.f.name)) || 0)
+      || (b.f._src !== 'local') - (a.f._src !== 'local')
+      || a.f.name.length - b.f.name.length
+      || a.i - b.i)
+    .slice(0, limit).map(x => ({ ...x.f, _score: x.sc }));
+}
 function localSearch(q) {
-  if (!q.trim()) return [];
-  const qv = queryVariants(q);
-  return getAllFoods().map(f=>({...f,_score:searchScore(f,q,qv)})).filter(f=>f._score>0).sort((a,b)=>b._score-a._score).slice(0,9);
+  return rankFoods(q, 9);
 }
 
 const SRC_LABEL = {local:'内蔵',custom:'カスタム',combo:'複合'};
@@ -2612,7 +2682,7 @@ function recalcAdd(meal) {
 // ── 重複食品のマージ登録 ──
 // 同じ日付・食事区分・食品名（トリム＋大小文字無視）の記録が既にある場合は
 // 新規エントリを追加せず、既存エントリへ数量・栄養価を加算する。
-function normFoodName(n) { return (n || '').trim().toLowerCase().replace(/\s+/g, ''); }
+function normFoodName(n) { return String(n || '').normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ''); }   // NFKC: 全角/半角・濁点の分解形だけの違いは同じ食品として扱う
 function findDuplicateEntry(date, meal, name, excludeId) {
   const key = normFoodName(name);
   if (!key) return null;
@@ -5541,9 +5611,29 @@ function applyCloudData(data) {
 function refreshViewsAfterCloud() {
   ['renderRecord', 'renderCalendar', 'renderExerciseItems', 'renderStrengthItems', 'renderStrengthEval', 'renderGlycogenEval', 'renderMoodCard', 'renderMoodAnalysis', 'renderCustomFoodList', 'renderComboFoodList', 'renderBmrPreview', 'renderActivityCard'].forEach(fn => { try { if (typeof window[fn] === 'function') window[fn](); else if (typeof eval('typeof ' + fn) === 'string' && eval('typeof ' + fn) === 'function') eval(fn + '()'); } catch (e) { /* 表示の更新失敗は無視 */ } });
 }
+// 起動時のクラウド読み込みが一時的に失敗したとき（unavailable・圏外など）、時間を空けて数回自動で再試行する。
+// 再試行が終わるまでは、手元の（古いかもしれない）データでクラウドを上書きしないようクラウドへの保存を保留する
+let PULL_RETRY_MS = [3000, 8000, 20000, 45000], _pullRetryCount = 0, _pullRetryTimer = null, _pullFailedAtStart = false;
+function releasePullHold() {
+  if (!_pullFailedAtStart) return;
+  _pullFailedAtStart = false;
+  if (pendingCloudSave && initialSyncDone) { pendingCloudSave = false; saveToCloud(); }
+}
+function schedulePullRetry() {
+  clearTimeout(_pullRetryTimer);
+  if (_pullRetryCount >= PULL_RETRY_MS.length) return false;
+  const ms = PULL_RETRY_MS[_pullRetryCount++];
+  _pullRetryTimer = setTimeout(async () => {
+    const r = await pullFromCloud();
+    if (r === true) refreshViewsAfterCloud();
+    else if (r === undefined && !schedulePullRetry()) releasePullHold();   // 他の読み込みと重なって実行されなかったときは、もう一度順番を待つ
+  }, ms);
+  return true;
+}
 async function pullFromCloud() {
   if (!fbDb || !fbUser || fbSyncing) return;
   fbSyncing = true;
+  let ok = false;
   try {
     const { doc, getDoc } = await fsApi();
     const ver0 = _cloudVer;
@@ -5561,12 +5651,20 @@ async function pullFromCloud() {
       // 初回ログイン：ローカルデータをクラウドにアップロード
       await saveToCloud();
     }
+    ok = true;
+    _pullRetryCount = 0; clearTimeout(_pullRetryTimer); releasePullHold();
   } catch(e) {
     console.warn('Cloud pull failed:', e);
-    logCloudError(`クラウドからの読み込みに失敗しました（${(e && (e.code || e.message)) || e}）`, '');
+    const why = (e && (e.code || e.message)) || e;
+    _pullFailedAtStart = true;
+    if (!schedulePullRetry()) {
+      logCloudError(`クラウドからの読み込みに失敗しました（${why}）`, `${PULL_RETRY_MS.length}回再試行しましたが読み込めませんでした。通信状況を確認してください。手元のデータはそのまま使えます`, 'クラウド読み込み');
+      releasePullHold();
+    }
   } finally {
     fbSyncing = false;
   }
+  return ok;
 }
 // アプリが前面に戻ったとき、他の端末で更新されていれば読み込み直す。
 // 起動時にしか読み込まないと、開きっぱなしの端末が古い内容のまま保存して、他の端末の変更を上書きしてしまうため。
@@ -5590,7 +5688,7 @@ async function pullOnForeground() {
     if (needUpload) queueCloudSave();
   } catch (e) {
     console.warn('Foreground pull failed:', e);
-    logCloudError(`クラウドからの読み込みに失敗しました（${(e && (e.code || e.message)) || e}）`, '');
+    logCloudError(`クラウドからの読み込みに失敗しました（${(e && (e.code || e.message)) || e}）`, '前面に戻ったときの再読み込み', 'クラウド読み込み');
   } finally { fbSyncing = false; }
 }
 
@@ -6358,6 +6456,7 @@ function executeAiCommands(commands, backupLabel) {
 
     // ── EDIT_CUSTOM_FOOD ──（カスタム食品DBの既存項目を編集）
     else if (cmd.type === 'edit_custom_food') {
+      let editNote = '';
       const targetName = (cmd.name || '').trim();
       const idx = customFoods.findIndex(f => normFoodName(f.name) === normFoodName(targetName));
       if (idx === -1) {
@@ -6371,11 +6470,23 @@ function executeAiCommands(commands, backupLabel) {
           log.push(`⚠️ 「${newName}」という名前は既に別のカスタム食品で使われています`);
         } else {
           const numericKeys = ['per','serving','cal','p','f','c','fiber','fibS','fibI','iron','calcium','vitc','vitd','vita','vite','vitk','iodine','salt'];
+          const food = customFoods[idx];
+          const before = { per: food.per, serving: food.serving, cal: food.cal, p: food.p, f: food.f, c: food.c };
+          // 栄養値は「per（基準量）あたり」で保存されている。AIが「1gあたり」「1個(50g)あたり」など別の基準で値を出したときは、
+          // values_per（その値が何g/mlあたりか）を使って保存先の基準量に換算する（換算しないと1gあたりの値がそのまま100gあたりとして入ってしまう）
+          const vp = parseFloat(updates.values_per);
+          const newPer = (updates.per != null && updates.per !== '' && parseFloat(updates.per) > 0) ? parseFloat(updates.per) : (parseFloat(food.per) || 100);
+          const scale = vp > 0 ? newPer / vp : 1;
+          const SCALED = new Set(numericKeys.filter(k => k !== 'per' && k !== 'serving'));
           numericKeys.forEach(k => {
             if (updates[k] === undefined || updates[k] === null || updates[k] === '') return;
-            const v = parseFloat(updates[k]);
-            if (!isNaN(v)) customFoods[idx][k] = Math.max(0, v);
+            let v = parseFloat(updates[k]);
+            if (isNaN(v)) return;
+            if (SCALED.has(k) && scale !== 1) v = parseFloat((v * scale).toPrecision(6));
+            food[k] = Math.max(0, v);
           });
+          const changedBasis = ['per', 'serving', 'cal', 'p', 'f', 'c'].filter(k => before[k] !== food[k]);
+          if (changedBasis.length) editNote = `（${before.per}${unitOf(food)}あたり ${before.cal}kcal → ${food.per}${unitOf(food)}あたり ${food.cal}kcal P${food.p} F${food.f} C${food.c}${food.serving ? `／1食分${food.serving}${unitOf(food)}` : ''}）`;
           if (newName) customFoods[idx].name = newName;
           // 食物繊維や内訳が更新された場合は、合計と整合させる（内訳が無ければ名前から推定）
           if (['fiber','fibS','fibI'].some(k => updates[k] != null && updates[k] !== '')) reconcileFiberSplit(customFoods[idx]);
@@ -6386,7 +6497,7 @@ function executeAiCommands(commands, backupLabel) {
             if (y) customFoods[idx].yomi = y; else delete customFoods[idx].yomi;
           } else if (newName) delete customFoods[idx].yomi;
           saveCustom();
-          log.push(`✏️ 「${customFoods[idx].name}」を更新しました`);
+          log.push(`✏️ 「${customFoods[idx].name}」を更新しました${editNote}`);
         }
       }
       changed = true;
@@ -6619,17 +6730,15 @@ function savePromptFromInput() {   // いまチャット欄に書いてある文
 }
 // AIのsearch_food_db関数呼び出しを実際に実行する（ユーザーの検索と同じデータソースを使う）
 function searchFoodDbForAi(query) {
-  const q = normalize(String(query || '').trim());
-  if (!q) return '検索キーワードが空です';
-  const qv = queryVariants(query);
-  const matches = getAllFoods().filter(f => (f._search || normalize(f.name)).includes(q) || kanaScore(f, qv) > 0).slice(0, 10);
+  if (!normalize(String(query || '').trim())) return '検索キーワードが空です';
+  const matches = rankFoods(String(query).trim(), 10);   // 食品タブの検索と同じ順位づけ（カスタム食品・よく使う食品が内蔵DBの後ろに埋もれない）
   if (!matches.length) return `「${query}」に一致する食品は見つかりませんでした`;
   const srcLabel = { local: '内蔵DB', custom: 'カスタムDB', combo: '複合食品' };
   return matches.map(f => {
     const src = srcLabel[f._src] || f._src || '';
     const extras = [];
     MICRO_KEYS.forEach(k => { if (f[k] && MICRO_GOALS[k]) extras.push(`${MICRO_GOALS[k].label}${f[k]}${MICRO_GOALS[k].unit}`); });
-    return `${f.name}（${src}・${f.per}${unitOf(f)}あたり ${f.cal}kcal P${f.p} F${f.f} C${f.c}${extras.length ? ' ' + extras.join(' ') : ''}）`;
+    return `${f.name}（${src}・${f.per}${unitOf(f)}あたり ${f.cal}kcal P${f.p} F${f.f} C${f.c}${extras.length ? ' ' + extras.join(' ') : ''}${f.serving ? `・1食分${f.serving}${unitOf(f)}` : ''}）`;
   }).join('\n');
 }
 // AI応答テキストから操作コマンドのJSONを取り出す（Geminiは```json以外の形式でも返すことがある）
@@ -6760,10 +6869,38 @@ async function aiPost(system, messages, lite) {
     err.timeoutLike = [502, 503, 504, 524, 408].includes(res.status) || /timed? ?out|gateway time/i.test(raw); throw err;   // 500などのHTMLは時間切れとは限らないので再試行しない
   }
   if (!res.ok) {
-    const err = new Error(data.error || `サーバーエラー (${res.status})`); err.httpStatus = res.status;
+    const err = new Error(data.error || `サーバーエラー (${res.status})`); err.httpStatus = res.status; if (data.tried) err.tried = data.tried;
     err.timeoutLike = data.timeout === true || ([502, 504].includes(res.status) && !data.error); throw err;
   }
   return data;
+}
+// サーバーが混雑(503)・上限(429)から自動復旧したとき（再試行 or 代替モデル）に、後から原因を追えるようログに残す
+let AI_BUSY_RETRY_MS = 2500;   // サーバー側の再試行でも503だったとき、アプリ側でもう一度試すまでの待ち時間
+function noteAiRecovery(data) {
+  if (!data || !(data.fallback || data.attempts > 1)) return;
+  logError('AI通信', data.fallback ? `Gemini混雑のため代替モデル（${data.model}）で応答しました` : 'Gemini混雑のため再試行して応答しました', `試行: ${data.tried || '-'}`);
+}
+// AIが操作コマンド（add_custom_food等）を「関数」として呼んだとき、引数が揃っていればそのままコマンドとして実行できる形（返答テキスト）に直す。
+// 不足があるもの・削除系や意図を確認できないもの（replaceで日付が無い等）は null を返し、従来どおり「関数ではない」と返して出し直させる
+function aiFunctionCallToCommandText(name, args) {
+  if (!AI_COMMAND_TYPES.includes(name) || !args || typeof args !== 'object' || Array.isArray(args)) return null;
+  const hasName = o => !!(o && typeof o === 'object' && typeof o.name === 'string' && o.name.trim());
+  const { message, backup_label, ...rest } = args;
+  let ok = false;
+  if (name === 'add_custom_food') {
+    const foods = Array.isArray(rest.foods) ? rest.foods : Array.isArray(rest.custom_foods) ? rest.custom_foods : Array.isArray(rest.items) ? rest.items
+      : (rest.food && typeof rest.food === 'object') ? [rest.food] : [rest];
+    ok = foods.length > 0 && foods.every(x => hasName(x) && Number.isFinite(parseFloat(x.cal)));   // 栄養値(cal)が無いと0kcalで登録されてしまうため必須
+  } else if (name === 'add_combo_food') {
+    const combos = Array.isArray(rest.combos) ? rest.combos : [rest];
+    ok = combos.length > 0 && combos.every(c => hasName(c) && Array.isArray(c.ingredients) && c.ingredients.length > 0 && c.ingredients.every(hasName));
+  } else if (name === 'add' || name === 'replace') {
+    const meals = ['朝食', '昼食', '夕食', '間食'];
+    ok = meals.includes(rest.meal) && Array.isArray(rest.items) && rest.items.length > 0 && rest.items.every(hasName)
+      && (name === 'add' || (Array.isArray(rest.dates) ? rest.dates.length > 0 : !!rest.date));   // replace は既存の記録を消すので日付の指定が必須
+  }
+  if (!ok) return null;
+  return '```json\n' + JSON.stringify({ commands: [{ type: name, ...rest }], message: typeof message === 'string' ? message : '', ...(backup_label ? { backup_label: String(backup_label) } : {}) }) + '\n```';
 }
 async function sendAiMessage() {
   const inp = document.getElementById('aiInput');
@@ -6880,6 +7017,8 @@ JSONブロックは必ず \`\`\`json で始め \`\`\` で終わること。他�
       fa: {sat,mufa,n3,n6,trans}（脂質に対する比率、合計0.8〜1.0）/ aa: {leu,ile,val,lys,met,thr,trp,his,score} を付ける
     - yomi（カタカナの読み）は任意だが、名前に漢字を含む場合は必ず付ける（ひらがな・ローマ字での検索に使われる。数字や記号は含めない）
     - serving（よくある1食分の目安量g）、en（英語名）、tags（検索用キーワード、スペース区切り）も分かれば付ける
+    - 名前が英語など日本語以外のとき（例: "Greek Yogurt"）は、日本語で検索できるよう yomi（カタカナの読み、例 "ギリシャヨーグルト"）と tags（日本語の呼び名・別名をスペース区切り）を必ず付ける。
+      日本語の名前の食品には en（英語名）か tags に英語の呼び名を付けておくと英語でも検索できる。名前は、ユーザーが指定した表記のまま変えない
     - category（食品DBの分類）は次のいずれか1つを付ける: 主食 / 主菜 / 副菜 / 果物 / 乳製品 / 間食・菓子 / 飲料 / 調味料 / 外食・惣菜 / サプリ・プロテイン / その他（add_combo_food も同様）
 {
   "commands": [{
@@ -6940,6 +7079,12 @@ JSONブロックは必ず \`\`\`json で始め \`\`\` で終わること。他�
 8. edit_custom_food — カスタム食品DBの既存項目の値を修正する（栄養価の間違い修正、名前変更など）。
    name で対象を特定し、updates に変更したいフィールドだけを指定する（指定しなかったフィールドは変更されない）。
    updates.name を指定すると名前も変更できる（他の既存カスタム食品と重複する名前には変更できない）。
+   【基準量に注意】cal/p/f/c/fiber/塩分などの栄養値は、その食品の per（基準量。多くは100g、商品なら1個ぶんなど）あたりの値で保存されている。
+   serving は「1食分」の既定量。コンテキストの一覧には名前しか無いので、栄養値を直す前に必ず search_food_db で対象食品の現在の
+   per・栄養値・1食分を確認すること。そのうえで次のどちらかにする（「1gあたり」の値をそのまま cal 等に入れるのは禁止）:
+   (a) 現在の per あたりの値に自分で換算して updates に入れる
+   (b) 値を別の基準で持っているなら、updates.values_per に「その値が何g(ml)あたりか」を入れる（例: 1gあたり2.5kcal → values_per:1, cal:2.5。1個50gで125kcal → values_per:50, cal:125）。アプリが per あたりに換算する
+   ユーザーが「1個あたり」「1食分は〇g」「基準を〇gにして」と言った場合は、per / serving も updates に含めて変更する（値だけ直して基準が古いままにしない）。
 {
   "commands": [{
     "type": "edit_custom_food",
@@ -7025,7 +7170,7 @@ JSONブロックは必ず \`\`\`json で始め \`\`\` で終わること。他�
   まだ記録していないレシピを材料の内訳を保持したまま登録したい依頼 → add_combo_food（各材料のper・amountを指定し、
   材料ごとの内訳がDB上でも残る。単に合計の栄養値だけでよく内訳が不要なら add_custom_food で十分）
 - 「〇〇を削除して」→ 対象がid特定できれば delete_by_id、できなければ delete_by_date_meal（ただし対象がコンテキストの【複合食品】一覧にある名前なら delete_combo_food、【カスタム食品】一覧にある名前なら delete_custom_food）
-- 「カスタム食品の〇〇のカロリーを△△に直して」「〇〇の名前を△△に変更して」など、既存のカスタム食品の内容を修正したい依頼 → edit_custom_food（updatesには変更したいフィールドだけを入れる。対象がコンテキストの【カスタム食品】一覧に見当たらない場合は無理に実行せず確認する）
+- 「カスタム食品の〇〇のカロリーを△△に直して」「〇〇の名前を△△に変更して」など、既存のカスタム食品の内容を修正したい依頼 → edit_custom_food（まず search_food_db で現在の per・栄養値・1食分を確認し、栄養値は per あたりに換算するか values_per を付ける。updatesには変更したいフィールドだけを入れる。対象がコンテキストの【カスタム食品】一覧に見当たらない場合は無理に実行せず確認する）
 - 「パン系の複合食品に塩を足して」など、複数の食品にまとめて同じ修正をしたい依頼 → edit_foods（1件ずつ edit_custom_food を並べない。ルールで指定する）
 - 「〇〇に変えて」「〇〇で置き換えて」→ replace
 - 「今週の〇〇を全部〇〇にして」→ replace を dates に全日付列挙して1コマンドで
@@ -7081,15 +7226,27 @@ JSONブロックは必ず \`\`\`json で始め \`\`\` で終わること。他�
     let rawText = '';
     // 時間切れ（応答がHTMLエラーページ/504）のときは、思考を止めて出力も絞った「軽量モード」で1回だけ自動で再試行する
     let lite = false;
+    let busyRetried = false;
     const callAi = async (msgs) => {
-      try { return await aiPost(systemPrompt, msgs, lite); }
+      let d;
+      try { d = await aiPost(systemPrompt, msgs, lite); }
       catch (e) {
-        if (lite || !e.timeoutLike) throw e;
-        lite = true;
-        logError('AI通信', `時間切れのため軽量モードで再試行します（${e.message}）`, `HTTP ${e.httpStatus || '-'} ${e.bodyHead || ''}`);
-        showToast('⏱ 時間切れのため、軽量モードで再試行しています…', 4000);
-        return await aiPost(systemPrompt, msgs, true);
+        if (e.httpStatus === 503 && !e.timeoutLike && !busyRetried) {
+          // サーバー側の再試行・代替モデルでも503（Geminiが混雑中）。少し待ってアプリ側からもう一度だけ試す
+          busyRetried = true;
+          showToast('⏳ AIが混雑しています。少し待って再試行しています…', 4000);
+          await new Promise(r => setTimeout(r, AI_BUSY_RETRY_MS));
+          d = await aiPost(systemPrompt, msgs, lite);
+        } else {
+          if (lite || !e.timeoutLike) throw e;
+          lite = true;
+          logError('AI通信', `時間切れのため軽量モードで再試行します（${e.message}）`, `HTTP ${e.httpStatus || '-'} ${e.bodyHead || ''}`);
+          showToast('⏱ 時間切れのため、軽量モードで再試行しています…', 4000);
+          d = await aiPost(systemPrompt, msgs, true);
+        }
       }
+      noteAiRecovery(d);
+      return d;
     };
     const MAX_TOOL_LOOPS = 3;
 
@@ -7105,16 +7262,24 @@ JSONブロックは必ず \`\`\`json で始め \`\`\` で終わること。他�
           // 操作コマンド(add_custom_food等)を「関数」として呼んでしまった場合。以前は「未対応の関数です」とだけ返しており、
           // AIがそれを真に受けて「add_custom_food関数は未対応のため登録できません」とユーザーに答えていた
           const isCmd = AI_COMMAND_TYPES.includes(name);
+          // 引数が揃っていれば、関数ではなくコマンドとしてそのまま実行する（往復を1回減らし、AIが「未対応」と誤答するのも防ぐ）
+          const cmdText = isCmd ? aiFunctionCallToCommandText(name, args) : null;
+          if (cmdText) {
+            logError('AI関数呼び出し', `AIが操作コマンド「${name}」を関数として呼びましたが、引数が揃っていたためコマンドとしてそのまま実行しました`, JSON.stringify(args || {}).slice(0, 1500));
+            rawText = cmdText;
+            break;   // ツールのやりとりを終え、通常のコマンド実行へ進む
+          }
           toolResult = isCmd
             ? `「${name}」は関数ではなく【操作コマンド】です。関数としては呼び出せませんが、アプリは「${name}」に対応済みです。` +
               `最終返答の末尾に \`\`\`json ブロックで {"commands":[{"type":"${name}", ...}], "message":"..."} の形で出力すれば実行されます。` +
               `ユーザーに「未対応」「できない」と伝えてはいけません。今すぐコマンドとして出力してください。`
             : `「${name}」という関数はありません。使える関数は search_food_db のみです。記録・登録などの操作は、最終返答の末尾に \`\`\`json ブロックのコマンドとして出力してください。`;
           logError('AI関数呼び出し', `AIが関数として「${name}」を呼び出しました（使える関数は search_food_db のみ。${isCmd ? '操作コマンド名を関数として呼んだ' : '存在しない関数'}）`,
-            JSON.stringify(args || {}).slice(0, 500));
+            JSON.stringify(args || {}).slice(0, 1500));
         }
         workingMessages.push({ role: 'assistant', parts: [{ functionCall: { name, args } }] });
-        workingMessages.push({ role: 'function',  parts: [{ functionResponse: { name, response: { result: toolResult } } }] });
+        // Gemini が受け付ける role は user / model のみ（'function' は 400「Role 'function' is not supported」になる）
+        workingMessages.push({ role: 'user', parts: [{ functionResponse: { name, response: { result: toolResult } } }] });
         continue; // 検索結果を渡してもう一度Geminiに問い合わせる
       }
 
@@ -7242,7 +7407,7 @@ JSONブロックは必ず \`\`\`json で始め \`\`\` で終わること。他�
       ? msg
       : `通信エラーが発生しました。\n${msg}`;
     appendAiMessage('ai', hint);
-    logError('AI通信', msg, `${err.httpStatus ? `HTTP ${err.httpStatus} ` : ''}${err.bodyHead ? `本文: ${err.bodyHead}\n` : ''}${err.stack || ''}`);
+    logError('AI通信', msg, `${err.httpStatus ? `HTTP ${err.httpStatus} ` : ''}${err.tried ? `試行: ${err.tried}\n` : ''}${err.bodyHead ? `本文: ${err.bodyHead}\n` : ''}${err.stack || ''}`);
     aiHistory.pop();
   }
 

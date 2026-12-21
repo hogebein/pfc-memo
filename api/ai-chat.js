@@ -3,10 +3,15 @@
 //
 // Gemini の無料枠（2025年時点）:
 //   gemini-2.5-flash : 10 RPM / 250 RPD / 入力100万トークン
-//   gemini-2.5-flash-lite: 15 RPM / 1,000 RPD / 入力100万トークン（プレビュー・不安定）
-// → 安定性を優先して gemini-2.5-flash を使用
+// → 品質を優先して gemini-2.5-flash を使い、混雑・上限のときだけ代替モデルに切り替える（下の FALLBACK_MODEL）
 
 const GEMINI_MODEL = 'gemini-2.5-flash';
+// 503（Gemini側の混雑）・429（無料枠の上限）のときに自動で切り替える代替モデル。環境変数 GEMINI_FALLBACK_MODEL で変更、none で無効化
+const _fbEnv = process.env.GEMINI_FALLBACK_MODEL;
+const FALLBACK_MODEL = (_fbEnv === undefined || _fbEnv === '') ? 'gemini-2.5-flash-lite' : (/^(none|off|false)$/i.test(_fbEnv) ? '' : _fbEnv);
+const RETRY_DELAY_MS = Math.max(0, Number(process.env.AI_RETRY_DELAY_MS) || 700);   // 503のとき、主モデルをもう一度試す前の待ち時間
+const MIN_RETRY_MS = 2000;                                                           // 残り時間がこれ未満なら再試行しない
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // 関数の実行時間には上限がある（Vercelの無料枠は既定10秒）。超えるとプラットフォームがHTMLのエラーページを返し、
 // アプリ側で「Unexpected token '<'」になっていたため、上限の少し手前で待機を打ち切って JSON で「時間切れ(504)」を返す。
@@ -49,7 +54,8 @@ module.exports = async (req, res) => {
 
   const contents = body.messages.map(m => {
     if (m.parts) {
-      return { role: m.role === 'assistant' ? 'model' : m.role, parts: m.parts };
+      // Gemini が受け付ける role は user / model のみ（関数の実行結果 functionResponse も user で送る）
+      return { role: m.role === 'assistant' ? 'model' : (m.role === 'function' ? 'user' : m.role), parts: m.parts };
     }
     return {
       role: m.role === 'assistant' ? 'model' : 'user',
@@ -85,20 +91,45 @@ module.exports = async (req, res) => {
   };
 
   try {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${apiKey}`;
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), GEMINI_WAIT_MS);
-    let geminiRes;
-    try {
-      geminiRes = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(geminiBody),
-        signal: ctrl.signal,
-      });
-    } finally { clearTimeout(timer); }
-
-    const data = await geminiRes.json();
+    // 503（Gemini側の混雑）や429（無料枠の上限）で失敗したとき、利用者に見せる前にサーバー側で立て直す:
+    //   主モデル → 少し待って主モデルをもう一度 → 代替モデル。すべて関数の制限時間（deadline）の範囲内で行う
+    const deadline = Date.now() + GEMINI_WAIT_MS;
+    const tried = [];
+    const tryModel = async (model, first) => {
+      const left = deadline - Date.now();
+      if (!first && left < MIN_RETRY_MS) return null;
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), Math.max(1000, left));
+      try {
+        const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(geminiBody),
+          signal: ctrl.signal,
+        });
+        const d = await r.json();
+        tried.push(`${model}:${r.status}`);
+        return { res: r, data: d, model };
+      } catch (e) {
+        if (first) throw e;   // 最初の1回の失敗は従来どおり（時間切れ504/接続失敗502）として扱う
+        tried.push(`${model}:${e && e.name === 'AbortError' ? 'timeout' : 'error'}`);
+        return null;
+      } finally { clearTimeout(timer); }
+    };
+    const isTransient = c => c === 500 || c === 502 || c === 503;
+    let hit = await tryModel(GEMINI_MODEL, true);
+    if (!hit.res.ok && isTransient(hit.res.status) && deadline - Date.now() > RETRY_DELAY_MS + MIN_RETRY_MS) {
+      await sleep(RETRY_DELAY_MS);
+      const again = await tryModel(GEMINI_MODEL, false);
+      if (again) hit = again;
+    }
+    if (!hit.res.ok && (isTransient(hit.res.status) || hit.res.status === 429) && FALLBACK_MODEL) {
+      const fb = await tryModel(FALLBACK_MODEL, false);
+      if (fb && fb.res.ok) hit = fb;   // 代替モデルも失敗したときは、主モデルのエラーをそのまま返す
+    }
+    const geminiRes = hit.res, data = hit.data;
+    // 成功時に返す付帯情報（アプリ側のエラーログに「混雑のため再試行／代替モデルで応答」と残す）
+    const meta = { model: hit.model, ...(hit.model !== GEMINI_MODEL ? { fallback: true } : {}), ...(tried.length > 1 ? { attempts: tried.length, tried: tried.join(', ') } : {}) };
 
     if (!geminiRes.ok) {
       const code    = data.error?.code    || geminiRes.status;
@@ -115,7 +146,7 @@ module.exports = async (req, res) => {
       } else {
         userMsg = `Gemini APIエラー (${code}): ${message}`;
       }
-      return json(res, geminiRes.status, { error: userMsg });
+      return json(res, geminiRes.status, { error: userMsg, ...(tried.length ? { tried: tried.join(', ') } : {}) });
     }
 
     // finish_reason チェック（SAFETY など）
@@ -125,6 +156,7 @@ module.exports = async (req, res) => {
         content: [{ type: 'text', text: `⚠️ 応答が長すぎて途中で切れました。一度に頼む量を減らす（例：品目数を分割する、日付範囲を短くする）と改善する場合があります。` }],
         finishReason: 'MAX_TOKENS',
         usage: data.usageMetadata || null,
+        ...meta,
       });
     }
     if (candidate?.finishReason && candidate.finishReason !== 'STOP') {
@@ -136,9 +168,9 @@ module.exports = async (req, res) => {
     const text = candidate?.content?.parts?.map(p => p.text || '').join('') || '';
     const functionCallPart = candidate?.content?.parts?.find(p => p.functionCall);
     if (functionCallPart) {
-      return json(res, 200, { functionCall: functionCallPart.functionCall });
+      return json(res, 200, { functionCall: functionCallPart.functionCall, ...meta });
     }
-    return json(res, 200, { content: [{ type: 'text', text }], usage: data.usageMetadata || null });
+    return json(res, 200, { content: [{ type: 'text', text }], usage: data.usageMetadata || null, ...meta });
 
   } catch (err) {
     if (err && err.name === 'AbortError') {
