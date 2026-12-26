@@ -1261,69 +1261,6 @@ function renderCalendar() {
   document.getElementById('calGrid').innerHTML = html;
 }
 
-// ── 実質栄養価計算 ──
-// 食物繊維NET補正: 食物繊維は消化吸収されないため実質カロリー = fiber * 2kcal/g（大腸発酵分）として扱い
-//                  通常計算されている炭水化物 * 4kcal から fiber * 4kcal を引いて fiber * 2kcal を足す
-//                  → 実質 fiber * 2kcal の節約
-const FIBER_NET_KCAL_PER_G = 2;   // 食物繊維1gあたりの補正（成分表では炭水化物として4kcal/gで計算されているが、実際は約2kcal/gとして差し引く）
-function calcNetCalories(s) {
-  // 食物繊維NETカロリー補正
-  // 食物繊維は不溶性は0kcal、可溶性は約2kcal/gで大腸で発酵
-  // 標準成分表では炭水化物に含めて4kcal/gで計算されているため差分を補正
-  const fiberAdj = (s.fiber || 0) * FIBER_NET_KCAL_PER_G; // 4kcal→2kcalへの補正分（差引き2kcal節約/g）
-
-  const grossCal  = s.cal;
-  const netCal    = Math.round(grossCal - fiberAdj);
-  const reduction = Math.round(fiberAdj);
-
-  return {
-    grossCal,
-    netCal,
-    fiberAdj: Math.round(fiberAdj),
-    reduction,
-  };
-}
-
-function renderNetCard(s) {
-  const badge = document.getElementById('netCalBadge');
-  const card  = document.getElementById('netCard');
-  if (!card) return;
-
-  if (s.cal <= 0) {
-    if (badge) badge.textContent = '';
-    card.innerHTML = '';
-    return;
-  }
-
-  const n = calcNetCalories(s);
-  if (badge) badge.textContent = `→ 実質 ${n.netCal} kcal`;
-
-  card.innerHTML = `
-    <div class="card" style="padding:10px 12px;font-size:12px">
-      <div style="display:flex;align-items:baseline;gap:8px;margin-bottom:8px;flex-wrap:wrap">
-        <span style="color:var(--text-sub)">表示カロリー</span>
-        <span style="font-size:16px;font-weight:700">${n.grossCal}</span>
-        <span style="color:var(--text-sub)">kcal</span>
-        <span style="color:var(--text-sub)">→</span>
-        <span style="color:var(--text-sub)">実質カロリー</span>
-        <span style="font-size:20px;font-weight:700;color:var(--accent)">${n.netCal}</span>
-        <span style="color:var(--text-sub)">kcal</span>
-        <span style="background:#e8f5e9;color:#2e7d32;border-radius:6px;padding:2px 7px;font-size:11px;font-weight:600">▼ ${n.reduction} kcal 節約</span>
-      </div>
-      <div style="background:var(--bg);border-radius:8px;padding:7px 10px;margin-bottom:8px;max-width:220px">
-        <div style="color:var(--text-sub);font-size:10px;margin-bottom:3px">食物繊維NET補正</div>
-        <div style="font-weight:700;font-size:14px">▼ ${n.fiberAdj} kcal</div>
-        <div style="font-size:10px;color:var(--text-sub);margin-top:3px;line-height:1.6">
-          繊維 ${r1(s.fiber||0)}g × 2 kcal節約/g
-        </div>
-      </div>
-      <div style="font-size:10px;color:var(--text-sub);line-height:1.6;border-top:1px solid var(--border);padding-top:6px">
-        食物繊維は腸内発酵で約2kcal/g（表示値4kcal/gとの差を補正）。あくまで推定値です。
-      </div>
-    </div>`;
-}
-
-
 // ── Toast & Ripple ──
 function showToast(msg, duration = 2000) {
   let el = document.getElementById('toast');
@@ -1566,8 +1503,6 @@ function renderRecord() {
   // ── 異常値チェック ──
   renderAnomalyCard(currentDate);
 
-  // ── 実質栄養価 ──
-  renderNetCard(s);
   // ── 脂肪酸プロファイル ──
   renderFattyAcidPanel(list);
 
@@ -1678,7 +1613,7 @@ function renderRecord() {
         <div class="meal-icon" style="background:${meta.bg}">${meta.icon}</div>
         <div><div class="meal-name">${meal}</div><div class="meal-sub">${items.length?ri(ms.cal)+' kcal / P'+r1(ms.p)+' F'+r1(ms.f)+' C'+r1(ms.c):'未記録'}</div></div>
       </div>
-      <button class="meal-add-btn${isAdding?' active-add':''}" onclick="toggleAddPanel('${meal}')">${isAdding?'✕ 閉じる':'＋ 追加'}</button>
+      <div class="meal-head-right">${items.length ? `<button type="button" class="meal-clear-btn" onclick="clearMeal('${meal}')" aria-label="${meal}の記録をクリア">クリア</button>` : ''}<button class="meal-add-btn${isAdding?' active-add':''}" onclick="toggleAddPanel('${meal}')">${isAdding?'✕ 閉じる':'＋ 追加'}</button></div>
     </div>`;
     if (items.length) {
       html += `<div style="display:flex;align-items:center;gap:6px;padding:0 12px 8px;font-size:11px">
@@ -1767,6 +1702,7 @@ function renderRecord() {
     }
     html += `</div>`;
   });
+  if (list.length) html += `<div class="day-clear-row"><button type="button" class="day-clear-btn" onclick="clearDay()">🗑 この日の食事を全部クリア（${list.length}件）</button></div>`;
   document.getElementById('mealBlocks').innerHTML = html;
   restoreAddSearchAfterRender(searchBefore);
   renderExerciseItems();
@@ -2991,6 +2927,26 @@ function deleteEntry(id){
     save(); renderRecord(); renderCalendar();
   });
 }
+
+// ── 食事のクリア（その食事／その日の食事を一括削除。確認あり・直後は「元に戻す」で元の位置に復元）──
+function entriesOfMeal(meal) { return getDayEntries(currentDate).filter(e => (MEALS_ORDER.includes(e.meal) ? e.meal : '間食') === meal); }   // 一覧の表示と同じ振り分け（不明な食事は間食）
+function clearEntries(targets, label) {
+  if (!targets.length) return false;
+  const sum = sumEntries(targets);
+  if (!confirm(`${label}の記録 ${targets.length}件（${ri(sum.cal)} kcal）をクリアしますか？\n実行直後なら「元に戻す」で復元できます。`)) return false;
+  const ids = new Set(targets.map(e => e.id)), removed = [];
+  entries.forEach((e, i) => { if (ids.has(e.id)) removed.push({ e, i }); });
+  entries = entries.filter(e => !ids.has(e.id));
+  if (editingId != null && ids.has(editingId)) editingId = null;
+  save(); renderRecord(); renderCalendar();
+  showUndoToast(`${label}の記録${removed.length}件をクリアしました`, () => {
+    removed.forEach(({ e, i }) => entries.splice(Math.min(i, entries.length), 0, e));   // 元の並び順の位置に戻す
+    save(); renderRecord(); renderCalendar();
+  }, 8000);
+  return true;
+}
+function clearMeal(meal) { return clearEntries(entriesOfMeal(meal), `${dateLabel(currentDate)}の${meal}`); }
+function clearDay() { return clearEntries(getDayEntries(currentDate), `${dateLabel(currentDate)}の食事`); }
 
 // ── Exercise ──
 const EXERCISE_TYPES = {
@@ -4533,23 +4489,23 @@ function renderCharts() {
 }
 
 // ── CSV ──
-const CSV_HEADERS = ['date','meal','name','amount','cal','p','f','c','fiber','iron','calcium','vitc','vitd','salt','fiber_soluble','fiber_insoluble','net_carb','net_cal',
-  'day_bmr_kcal','day_tdee_kcal','day_exercise_kcal','day_total_burn_kcal','day_intake_kcal','day_net_intake_kcal','day_balance_kcal','day_net_balance_kcal','amount_unit'];   // amount_unit は既存の列の並びを変えないよう末尾（g以外の単位の記録だけ「貫」「人前」など）
+const CSV_HEADERS = ['date','meal','name','amount','cal','p','f','c','fiber','iron','calcium','vitc','vitd','salt','fiber_soluble','fiber_insoluble','net_carb',
+  'day_bmr_kcal','day_tdee_kcal','day_exercise_kcal','day_total_burn_kcal','day_intake_kcal','day_balance_kcal','amount_unit'];   // amount_unit は既存の列の並びを変えないよう末尾（g以外の単位の記録だけ「貫」「人前」など）
 const TDEE_CSV_HEADERS = ['date','bmr_kcal','activity_desc','activity_kcal','steps','tdee_kcal','exercise_kcal','total_burn_kcal','intake_kcal','balance_kcal',
   'tdee_formula','bmr_formula','bmr_calc','temp_multiplier','neat_pct','activity_source','tef_kcal','profile_used',
-  'fiber_g','fiber_adj_kcal','net_intake_kcal','net_balance_kcal','net_calc'];
-// その日のエネルギー収支の材料（TDEE内訳・運動消費・摂取・実質カロリー）。食事記録の各行・日別の表・日別CSVで共通に使う
+  'fiber_g'];
+// その日のエネルギー収支の材料（TDEE内訳・運動消費・摂取）。食事記録の各行・日別の表・日別CSVで共通に使う
 function dayEnergyInfo(d) {
   const tb = getTdeeBreakdown(d);
   const exCal = exercises.filter(x => x.date === d).reduce((a, x) => a + (x.cal || 0), 0);
   const daySum = sumEntries(getDayEntries(d)), intake = r1(daySum.cal);
-  const totalBurn = r1(tb.tdee + exCal), net = calcNetCalories(daySum);   // 実質カロリーは画面の「実質」表示と同じ計算
-  return { tb, exCal, daySum, intake, totalBurn, net };
+  const totalBurn = r1(tb.tdee + exCal);
+  return { tb, exCal, daySum, intake, totalBurn };
 }
 function csvQ(v) { return `"${String(v).replace(/"/g, '""')}"`; }
 // 日別の1行（TDEE_CSV_HEADERS の順）
 function dailyCsvCells(d, bd, x) {
-  const { tb, exCal, daySum, intake, totalBurn, net } = x;
+  const { tb, exCal, daySum, intake, totalBurn } = x;
   return [
     d, ri(tb.bmr), csvQ(describeActivity(tb)), tb.simple ? '' : ri(tb.activeCal),
     tb.detail ? (tb.detail.steps || 0) : '', tb.tdee, ri(exCal), ri(totalBurn),
@@ -4557,8 +4513,7 @@ function dailyCsvCells(d, bd, x) {
     csvQ(describeTdeeFormula(tb)), csvQ(bd.name), csvQ(`${bd.expr} = ${ri(bd.raw)}` + (bd.tempMult !== 1 ? ` × 気温補正${bd.tempMult}(${bd.temp}℃)` : '') + ` → BMR ${ri(bd.bmr)}`),
     bd.tempMult, tb.simple ? '' : getNeatPct(), tdeeActivitySource(tb), tb.simple ? 0 : tb.tef,
     csvQ(`${bd.sex} ${bd.h}cm ${bd.w}kg ${bd.age}歳` + (bd.bf ? ` 体脂肪${bd.bf}%` : '') + '（現在のプロフィール設定）'),
-    r1(daySum.fiber), net.fiberAdj, net.netCal, r1(net.netCal - totalBurn),
-    csvQ(`表示 ${intake}kcal − 食物繊維 ${r1(daySum.fiber)}g × ${FIBER_NET_KCAL_PER_G}kcal = 実質 ${net.netCal}kcal（実質収支 = 実質摂取 − 総消費）`),
+    r1(daySum.fiber),
   ];
 }
 // テキストをクリップボードへ。ユーザー操作中に同期的に呼ぶこと（iOS Safariは操作から離れると拒否する）。非対応・失敗時は旧方式(execCommand)に切り替える
@@ -4630,10 +4585,10 @@ function exportCSV(mode) {
   if(from) data=data.filter(e=>e.date>=from);
   if(to) data=data.filter(e=>e.date<=to);
   data=data.sort((a,b)=>a.date.localeCompare(b.date)||MEALS_ORDER.indexOf(a.meal)-MEALS_ORDER.indexOf(b.meal));
-  // 食事記録の各行には、その日のBMR・TDEE・総消費・摂取・実質摂取・収支も付ける（日別の表を探さなくても、どの行からでもTDEEが分かる）
+  // 食事記録の各行には、その日のBMR・TDEE・総消費・摂取・収支も付ける（日別の表を探さなくても、どの行からでもTDEEが分かる）
   const dayCache = {}, di = d => dayCache[d] || (dayCache[d] = dayEnergyInfo(d));
-  const rows=[CSV_HEADERS.join(','),...data.map(e=>{ const x = di(e.date); return [e.date,e.meal,csvQ(e.name||''),e.amount||0,r1(e.cal||0),r1(e.p||0),r1(e.f||0),r1(e.c||0),r1(e.fiber||0),r1(e.iron||0),ri(e.calcium||0),ri(e.vitc||0),r1(e.vitd||0),r2(e.salt||0),...(() => { const sp = getFiberSplit(e); return [r1(sp.s), r1(sp.i + sp.u)]; })(),r1(netCarbOf(e)),r1((e.cal||0) - (e.fiber||0) * FIBER_NET_KCAL_PER_G),
-    ri(x.tb.bmr), x.tb.tdee, ri(x.exCal), ri(x.totalBurn), x.intake, x.net.netCal, r1(x.intake - x.totalBurn), r1(x.net.netCal - x.totalBurn), csvQ(unitOf(e))].join(','); })];
+  const rows=[CSV_HEADERS.join(','),...data.map(e=>{ const x = di(e.date); return [e.date,e.meal,csvQ(e.name||''),e.amount||0,r1(e.cal||0),r1(e.p||0),r1(e.f||0),r1(e.c||0),r1(e.fiber||0),r1(e.iron||0),ri(e.calcium||0),ri(e.vitc||0),r1(e.vitd||0),r2(e.salt||0),...(() => { const sp = getFiberSplit(e); return [r1(sp.s), r1(sp.i + sp.u)]; })(),r1(netCarbOf(e)),
+    ri(x.tb.bmr), x.tb.tdee, ri(x.exCal), ri(x.totalBurn), x.intake, r1(x.intake - x.totalBurn), csvQ(unitOf(e))].join(','); })];
 
   // ── 消費カロリー詳細（日別、1行1日）──ファイルの末尾に、空行をはさんで別の表として付ける
   // 食事記録の対象日を軸に、その日のTDEE内訳・運動消費・摂取との差引をまとめる。
@@ -4648,7 +4603,7 @@ function exportCSV(mode) {
   }
   downloadCsv(rows, `pfc_export_${toDateStr(new Date())}.csv`, mode);
 }
-// 日別だけを1つの表にしたCSV（TDEE・運動・摂取・実質収支・計算式）。期間内の全日を出す（記録の無い日も含む）。表計算ソフトやpandasでそのまま読める
+// 日別だけを1つの表にしたCSV（TDEE・運動・摂取・収支・計算式）。期間内の全日を出す（記録の無い日も含む）。表計算ソフトやpandasでそのまま読める
 const DAILY_CSV_HEADERS = [...TDEE_CSV_HEADERS, 'record_count', 'intake_net_carb_g'];
 function exportDailyCSV(mode) {
   let from = document.getElementById('csvFrom').value, to = document.getElementById('csvTo').value;
@@ -5754,6 +5709,8 @@ function takeAiBackup(label) {
     customFoods: JSON.parse(JSON.stringify(customFoods)),
     comboFoods: JSON.parse(JSON.stringify(comboFoods)),
     quickSeasonings: JSON.parse(JSON.stringify(quickSeasonings)),
+    exercises: JSON.parse(JSON.stringify(exercises)),
+    strengthLog: JSON.parse(JSON.stringify(strengthLog)),
     timestamp: new Date().toISOString(),
   });
   if (aiBackups.length > AI_BACKUP_MAX) aiBackups.shift();
@@ -5767,7 +5724,9 @@ function restoreAiBackup(idx) {
   if (bk.customFoods) customFoods = JSON.parse(JSON.stringify(bk.customFoods));
   if (bk.comboFoods)  comboFoods  = JSON.parse(JSON.stringify(bk.comboFoods));
   if (bk.quickSeasonings) quickSeasonings = JSON.parse(JSON.stringify(bk.quickSeasonings));
-  save(); saveCustom(); saveQuickSeasonings(); renderRecord(); renderCalendar();
+  if (bk.strengthLog) { strengthLog = JSON.parse(JSON.stringify(bk.strengthLog)); saveStrength(); renderStrengthItems(); renderStrengthEval(); }   // 筋トレ記録のAI操作も元に戻す
+  if (bk.exercises) { exercises = JSON.parse(JSON.stringify(bk.exercises)); saveExercises(); }   // 運動記録のAI操作も元に戻す（運動に対応する前のバックアップには含まれない）
+  save(); saveCustom(); saveQuickSeasonings(); renderRecord(); renderCalendar(); renderExerciseItems();
   if (typeof renderCustomFoodList === 'function') renderCustomFoodList();
   if (typeof renderComboFoodList === 'function') renderComboFoodList();
   renderQuickSeasonings();
@@ -5983,6 +5942,16 @@ function buildFullContext() {
     });
   }
 
+  if (recentDates.length) {
+    // 集計の質問はこの表の値を使えば足し算が要らない（AIの暗算は誤りやすい）。同じ名前・単位の記録を合計し、記録回数の多い順に最大80品
+    const tot = new Map();
+    entries.forEach(e => { if (e.date >= recentCutoff && e.date <= TODAY) { const k = e.name + '\u0001' + unitOf(e), t = tot.get(k) || { name: e.name, u: unitOf(e), amt: 0, n: 0 }; t.amt += parseFloat(e.amount) || 0; t.n++; tot.set(k, t); } });
+    if (tot.size) {
+      lines.push(`【食品別の合計（直近${RECENT_DAYS}日・正確な集計値。合計・平均の質問はこの値を使い、自分で足し算しない）】`);
+      lines.push([...tot.values()].sort((a, b) => b.n - a.n || b.amt - a.amt).slice(0, 80).map(t => `${t.name} ${fmtAmt(Math.round(t.amt * 10) / 10)}${t.u}(${t.n}回)`).join('、'));
+    }
+  }
+
   if (oldDates.length) {
     const summaryCutoff = (() => {
       const d = new Date(TODAY + 'T00:00:00');
@@ -6033,8 +6002,8 @@ function buildFullContext() {
     const cutoff = (() => { const d = new Date(); d.setDate(d.getDate() - 14); return toDateStr(d); })();
     const recent = strengthLog.filter(e => e.date >= cutoff).sort((a, b) => a.date.localeCompare(b.date));
     if (recent.length) {
-      lines.push('【筋トレ記録 直近14日（kg×回数@RIR）】');
-      recent.forEach(e => lines.push(`${dateLabel(e.date)}: ${e.name} ${e.sets.map(x => (x.reps > 0 ? `${x.kg}×${x.reps}` : `${x.kg}kg`) + (x.rir != null ? `@${x.rir}` : '')).join(', ')}`));
+      lines.push('【筋トレ記録 直近14日（id:・日付・種目・kg×回数@RIR。修正・削除は id で指定）】');
+      recent.forEach(e => lines.push(`id:${e.id} ${e.date}(${dateLabel(e.date)}): ${e.name} ${e.sets.map(x => (x.reps > 0 ? `${x.kg}×${x.reps}` : `${x.kg}kg`) + (x.rir != null ? `@${x.rir}` : '')).join(', ')}`));
     }
   }
 
@@ -6042,11 +6011,141 @@ function buildFullContext() {
 }
 
 // コマンド実行エンジン
+// ── 量の一括調整（scale_entries）: 「合計を〇gにして」「全部〇倍に」をアプリ側で計算する ──
+// AIに記録を1件ずつ書き直させる（replace）と出力が長くなり、応答の制限時間内に終わらない。AIは条件と目標だけを渡し、配分と栄養値の再計算はここで行う
+// 目標の合計に丸め後もぴったり合うよう、最大剰余法で配分する（整数gなら整数のまま、そうでなければ0.1刻み、単位つきは0.5刻み）
+function aiDistributeAmounts(amounts, target, step) {
+  const total = amounts.reduce((a, b) => a + b, 0);
+  const exact = amounts.map(a => a * target / total / step), base = exact.map(Math.floor);
+  let rest = Math.round(target / step) - base.reduce((a, b) => a + b, 0);
+  const order = exact.map((x, i) => [x - Math.floor(x), i]).sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+  for (let k = 0; rest > 0 && order.length; k = (k + 1) % order.length, rest--) base[order[k][1]]++;
+  return base.map(n => Math.round(n * step * 10) / 10);
+}
+function aiScaleEntries(cmd, log) {
+  const rawNames = Array.isArray(cmd.names) ? cmd.names : [cmd.name];
+  const names = rawNames.map(n => normFoodName(n)).filter(Boolean);
+  if (!names.length) { log.push('⚠️ 量を調整する食品名（names）が指定されていません'); return false; }
+  // 対象の日付: from〜to（両端を含む）／dates／date（省略=表示中の日）
+  let inRange;
+  if (cmd.from || cmd.to) {
+    const from = aiIsoDate(cmd.from) || aiIsoDate(cmd.to), to = aiIsoDate(cmd.to) || from;
+    if (!from || !to || from > to) { log.push('⚠️ 日付の範囲（from・to）が不正です'); return false; }
+    inRange = d => d >= from && d <= to;
+  } else {
+    const ds = (Array.isArray(cmd.dates) && cmd.dates.length ? cmd.dates : [cmd.date || currentDate]).map(aiIsoDate);
+    if (ds.some(d => !d)) { log.push('⚠️ 日付が不正です'); return false; }
+    inRange = d => ds.includes(d);
+  }
+  let meal = null;
+  if (cmd.meal) { meal = String(cmd.meal); if (!MEALS_ORDER.includes(meal)) { log.push(`⚠️ 食事の区分が不正です: ${meal}`); return false; } }
+  const targets = entries.filter(e => inRange(e.date) && (!meal || e.meal === meal) && names.some(n => normFoodName(e.name).includes(n)));
+  const label = rawNames.filter(Boolean).join('・');
+  if (!targets.length) { log.push(`⚠️ 「${label}」に該当する記録がありませんでした`); return false; }
+  const units = [...new Set(targets.map(unitOf))];
+  if (units.length > 1) { log.push(`⚠️ 「${label}」の記録に異なる単位（${units.join('・')}）が混ざっているため調整しませんでした。食品名を絞ってください`); return false; }
+  const u = units[0], olds = targets.map(e => parseFloat(e.amount) || 0), oldTotal = olds.reduce((a, b) => a + b, 0);
+  if (!(oldTotal > 0)) { log.push(`⚠️ 「${label}」の量の合計が0のため調整できません`); return false; }
+  let news;
+  if (cmd.target_total != null && cmd.target_total !== '') {
+    const T = parseFloat(cmd.target_total);
+    if (!(T > 0)) { log.push('⚠️ target_total は0より大きい数で指定してください（記録を消すときは delete 系を使います）'); return false; }
+    const step = isUnitFood(targets[0]) ? 0.5 : (olds.every(Number.isInteger) && Number.isInteger(T) ? 1 : 0.1);
+    news = aiDistributeAmounts(olds, T, step);
+  } else if (cmd.factor != null && cmd.factor !== '') {
+    const k = parseFloat(cmd.factor);
+    if (!(k > 0 && k <= 20)) { log.push('⚠️ factor は0より大きく20以下の数で指定してください'); return false; }
+    news = olds.map(a => Math.round(a * k * 10) / 10);
+  } else { log.push('⚠️ 目標の合計量（target_total）か倍率（factor）のどちらかが必要です'); return false; }
+  const newTotal = Math.round(news.reduce((a, b) => a + b, 0) * 10) / 10;
+  if (news.every((a, i) => Math.abs(a - olds[i]) < 1e-9)) { log.push(`ℹ️ 「${label}」はすでにその量です（合計 ${fmtAmt(oldTotal)}${u}）。変更はありません`); return false; }
+  const detail = [];
+  targets.forEach((e, i) => {
+    if (Math.abs(news[i] - olds[i]) < 1e-9) return;
+    const snap = JSON.parse(JSON.stringify(e)); scaleEntryFromSnap(e, snap, news[i]);   // 画面の量の調整と同じ比例配分（栄養値・材料も一緒に）
+    detail.push(`${dateLabel(e.date).replace(/\(.\)$/, '')} ${fmtAmt(olds[i])}→${fmtAmt(news[i])}`);
+  });
+  log.push(`⚖️ 「${label}」${targets.length}件の量を調整: 合計 ${fmtAmt(oldTotal)}${u} → ${fmtAmt(newTotal)}${u}（${detail.slice(0, 8).join('、')}${detail.length > 8 ? ` ほか${detail.length - 8}件` : ''}）`);
+  return true;
+}
+
+// ── AIによる筋トレ記録の操作（add_strength / edit_strength / delete_strength）──
+let _stIdLast = 0;
+function nextStrengthId() {   // 一意なid（同じ操作で何件追加しても重ならない）
+  let id = Math.max(Date.now(), _stIdLast + 1);
+  while (strengthLog.some(e => e.id === id)) id++;
+  return (_stIdLast = id);
+}
+// 種目の当てはめ: key → 種目名の完全一致 → 部分一致（候補が1つに絞れるときだけ）。当てはまらなければ null（「その他」種目になる）
+function aiResolveStrengthEx(item) {
+  if (typeof StrengthModel === 'undefined') return null;
+  const EX = StrengthModel.EXERCISES, key = String((item && (item.ex || item.key)) || '').trim(), name = String((item && item.name) || '').trim();
+  if (key && StrengthModel.EX_BY_KEY[key]) return StrengthModel.EX_BY_KEY[key];
+  const q = normalize(name || key); if (!q) return null;
+  const exact = EX.filter(e => normalize(e.n) === q); if (exact.length === 1) return exact[0];
+  const part = EX.filter(e => normalize(e.n).includes(q) || q.includes(normalize(e.n)));
+  return part.length === 1 ? part[0] : null;
+}
+// sets: [{kg, reps?, rir?, count?}] → 画面の記録と同じ形 [{kg, reps|null, rir|null}]（count はセット数、省略=1）
+function aiParseSets(raw) {
+  const out = []; let bad = false;
+  (Array.isArray(raw) ? raw : []).forEach(x => {
+    const kg = parseFloat(x && x.kg), reps = x && x.reps != null && x.reps !== '' ? parseInt(x.reps, 10) : null;
+    const rir = x && x.rir != null && x.rir !== '' ? parseInt(x.rir, 10) : null;
+    const n = x && x.count != null && x.count !== '' ? parseInt(x.count, 10) : 1;
+    if (!(kg >= 0) || (reps !== null && !(reps > 0)) || (rir !== null && !(rir >= 0 && rir <= 5)) || !(n >= 1 && n <= 20)) { bad = true; return; }
+    for (let i = 0; i < n; i++) out.push({ kg, reps, rir });
+  });
+  if (out.length > 40) bad = true;
+  return { sets: out, bad };
+}
+function aiStrengthSummary(sets) { return sets.map(stSetLabel).join('、'); }
+function aiFindStrength(cmd) {
+  if (cmd.id != null && cmd.id !== '') return strengthLog.filter(e => String(e.id) === String(cmd.id));
+  const date = aiIsoDate(cmd.date) || currentDate, name = String(cmd.name || '').trim();
+  return strengthLog.filter(e => e.date === date && (!name || String(e.name || '').includes(name)));
+}
+// AIが渡す筋トレの種目一覧と部位（プロンプトに載せる）
+function aiStrengthRefText() {
+  if (typeof StrengthModel === 'undefined') return '';
+  return `種目key: ${StrengthModel.EXERCISES.map(e => `${e.k}=${e.n}`).join('、')}\n    部位key（その他の種目で muscles に使う）: ${StrengthModel.MUSCLES.map(m => `${m.key}=${m.name}`).join('、')}`;
+}
+
+// ── AIによる運動記録の操作（add_exercise / edit_exercise / delete_exercise）──
+function aiIsoDate(d) { return typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d.trim()) ? d.trim() : ''; }
+// 画面の種目一覧（EXERCISE_TYPES）に名前が当てはまれば、そのMETs（「ジョギング30分」のように名前に含まれていてもよい）
+function aiExerciseMetsByName(name) {
+  const n = String(name || '');
+  const hit = Object.entries(EXERCISE_TYPES).find(([k, label]) => parseFloat(k) > 0 && (n === label || n.includes(label)));
+  return hit ? parseFloat(hit[0]) : 0;
+}
+// 消費カロリー: 明示された cal を優先。無ければ METs（指定 > 種目名から）× 体重 × 時間（運動追加画面と同じ式）
+function aiExerciseKcal(item, minutes) {
+  const cal = parseFloat(item.cal);
+  if (cal > 0) return r1(cal);
+  const mets = parseFloat(item.mets) > 0 ? parseFloat(item.mets) : aiExerciseMetsByName(item.name);
+  const weight = profile.weight || userWeight || 65;
+  return mets > 0 && minutes > 0 ? r1(mets * weight * (minutes / 60)) : 0;
+}
+// 運動記録のid: 現在時刻（ミリ秒）を基本に、直前のid・既存のidと必ず重ならないようにする（同じ操作の中で何件も追加しても一意）
+let _exIdLast = 0;
+function nextExerciseId() {
+  let id = Math.max(Date.now(), _exIdLast + 1);
+  while (exercises.some(e => e.id === id)) id++;
+  return (_exIdLast = id);
+}
+// id、または 日付(省略=今日)＋種目名の部分一致で運動記録を探す
+function aiFindExercises(cmd) {
+  if (cmd.id != null && cmd.id !== '') return exercises.filter(e => String(e.id) === String(cmd.id));
+  const date = aiIsoDate(cmd.date) || currentDate, name = String(cmd.name || '').trim();
+  return exercises.filter(e => e.date === date && (!name || String(e.name || '').includes(name)));
+}
 function executeAiCommands(commands, backupLabel) {
   // 変更前にバックアップを保存
   takeAiBackup(backupLabel || 'AI操作');
   const log = [];
-  let changed = false;
+  let changed = false, exChanged = false, stChanged = false;
+  const stDates = new Set();   // 筋トレ記録が変わった日（運動記録への自動計上をやり直す日）
 
   commands.forEach(cmd => {
    try {
@@ -6508,6 +6607,118 @@ function executeAiCommands(commands, backupLabel) {
       r.lines.forEach(l => log.push(l));
       if (r.changed) changed = true;
     }
+    // ── 量の一括調整 ──
+    else if (cmd.type === 'scale_entries') { if (aiScaleEntries(cmd, log)) changed = true; }
+    // ── 筋トレ記録: 追加 ──
+    else if (cmd.type === 'add_strength') {
+      const dates = Array.isArray(cmd.dates) && cmd.dates.length ? cmd.dates : [cmd.date || currentDate];
+      const items = Array.isArray(cmd.items) && cmd.items.length ? cmd.items : [cmd];
+      dates.forEach(dRaw => {
+        const date = aiIsoDate(dRaw);
+        if (!date) { log.push(`⚠️ 筋トレの日付が不正です: ${dRaw}`); return; }
+        items.forEach(item => {
+          const { sets, bad } = aiParseSets(item && item.sets), ex = aiResolveStrengthEx(item || {});
+          const label = String((item && (item.name || item.ex)) || '名前なし');
+          if (!sets.length || bad) { log.push(`⚠️ 「${label}」のセット（kg・回数・rir・セット数）が空か不正なため追加しませんでした（kgは必須。自重は0）`); return; }
+          const entry = { id: nextStrengthId(), date, sets };
+          if (ex) { entry.ex = ex.k; entry.name = ex.n; }
+          else {
+            const name = String((item && item.name) || '').trim().slice(0, 40);
+            const mus = (Array.isArray(item && item.muscles) ? item.muscles : []).filter(k => typeof StrengthModel !== 'undefined' && StrengthModel.MUSCLE_BY_KEY[k]);
+            if (!name || !mus.length) { log.push(`⚠️ 種目「${name || '名前なし'}」は内蔵の種目に1つに絞れないため、種目keyか、鍛える部位（muscles）が必要です。追加しませんでした`); return; }
+            entry.ex = 'custom'; entry.name = name; entry.custom = mus;
+          }
+          strengthLog.push(entry); stChanged = true; stDates.add(date);
+          log.push(`🏋 ${dateLabel(date)} 「${entry.name}」${sets.length}セット（${aiStrengthSummary(sets)}）を追加`);
+        });
+      });
+    }
+    // ── 筋トレ記録: 修正（セットの置き換え・種目・日付）──
+    else if (cmd.type === 'edit_strength') {
+      const u = cmd.updates || {}, hits = aiFindStrength(cmd);
+      if (hits.length !== 1) log.push(hits.length ? `⚠️ 該当する筋トレ記録が${hits.length}件あります。idで指定してください` : '⚠️ 対象の筋トレ記録が見つかりませんでした');
+      else {
+        const e = hits[0], old = { name: e.name, date: e.date, sets: e.sets };
+        let ok = true;
+        if (u.sets !== undefined) { const { sets, bad } = aiParseSets(u.sets); if (!sets.length || bad) { log.push('⚠️ セットが空か不正なため、修正しませんでした'); ok = false; } else e.sets = sets; }
+        if (ok && (u.ex || u.name)) {
+          const ex = aiResolveStrengthEx(u);
+          if (ex) { e.ex = ex.k; e.name = ex.n; delete e.custom; }
+          else if (u.name && Array.isArray(u.muscles) && u.muscles.some(k => typeof StrengthModel !== 'undefined' && StrengthModel.MUSCLE_BY_KEY[k])) { e.ex = 'custom'; e.name = String(u.name).trim().slice(0, 40); e.custom = u.muscles.filter(k => StrengthModel.MUSCLE_BY_KEY[k]); }
+          else { log.push('⚠️ 種目を内蔵の種目に1つに絞れないため、種目は変更しませんでした（種目key、または名前と muscles が必要です）'); }
+        }
+        if (ok && aiIsoDate(u.date)) { stDates.add(e.date); e.date = aiIsoDate(u.date); }
+        if (ok) { stChanged = true; stDates.add(e.date); stDates.add(old.date); log.push(`✏️ 筋トレ「${old.name}」を更新（${aiStrengthSummary(old.sets)} → ${e.name} ${aiStrengthSummary(e.sets)}）`); }
+      }
+    }
+    // ── 筋トレ記録: 削除 ──
+    else if (cmd.type === 'delete_strength') {
+      const hasIds = cmd.id != null || Array.isArray(cmd.ids), hasDate = cmd.date || (Array.isArray(cmd.dates) && cmd.dates.length), name = String(cmd.name || '').trim();
+      if (!hasIds && !hasDate && !name) log.push('⚠️ 削除する筋トレ記録を特定できません（id・日付・種目名のいずれかが必要です）');
+      else {
+        let targets;
+        if (hasIds) { const ids = (Array.isArray(cmd.ids) ? cmd.ids : [cmd.id]).map(String); targets = strengthLog.filter(e => ids.includes(String(e.id))); }
+        else { const dates = (Array.isArray(cmd.dates) && cmd.dates.length ? cmd.dates : [cmd.date || currentDate]).map(aiIsoDate).filter(Boolean); targets = strengthLog.filter(e => dates.includes(e.date) && (!name || String(e.name || '').includes(name))); }
+        if (targets.length) { const delIds = new Set(targets.map(e => e.id)); targets.forEach(e => stDates.add(e.date)); strengthLog = strengthLog.filter(e => !delIds.has(e.id)); stChanged = true; }
+        log.push(targets.length ? `🗑️ 筋トレ記録を${targets.length}件削除（${targets.map(e => e.name).join('、')}）` : '⚠️ 該当する筋トレ記録がありませんでした');
+      }
+    }
+    // ── 運動記録: 追加 ──
+    else if (cmd.type === 'add_exercise') {
+      const dates = Array.isArray(cmd.dates) && cmd.dates.length ? cmd.dates : [cmd.date || currentDate];
+      const items = Array.isArray(cmd.items) && cmd.items.length ? cmd.items : [cmd];
+      dates.forEach(dRaw => {
+        const date = aiIsoDate(dRaw);
+        if (!date) { log.push(`⚠️ 運動の日付が不正です: ${dRaw}`); return; }
+        items.forEach(item => {
+          const name = String((item && item.name) || '').trim().slice(0, 40);
+          const minutes = Math.max(0, parseFloat(item && item.minutes) || 0);
+          const cal = aiExerciseKcal(item || {}, minutes);
+          if (!name || cal <= 0) { log.push(`⚠️ 運動「${name || '名前なし'}」は、消費カロリー（cal）か、METsと時間（minutes）が分からないため追加しませんでした`); return; }
+          exercises.push({ id: nextExerciseId(), date, name, minutes, cal });
+          exChanged = true;
+          log.push(`🏃 ${dateLabel(date)} 「${name}」${minutes ? minutes + '分 ' : ''}${ri(cal)}kcal を追加`);
+        });
+      });
+    }
+    // ── 運動記録: 修正 ──
+    else if (cmd.type === 'edit_exercise') {
+      const u = cmd.updates || {}, hits = aiFindExercises(cmd);
+      if (hits.length !== 1) {
+        log.push(hits.length ? `⚠️ 該当する運動が${hits.length}件あります。idで指定してください` : '⚠️ 対象の運動記録が見つかりませんでした');
+      } else if (hits[0].auto) {
+        log.push(`⚠️ 「${hits[0].name}」は筋トレのセット記録から自動で作られた運動のため、ここでは変更できません（筋トレ記録側で変更してください）`);
+      } else {
+        const e = hits[0], old = { ...e }, weight = profile.weight || userWeight || 65;
+        if (typeof u.name === 'string' && u.name.trim()) e.name = u.name.trim().slice(0, 40);
+        if (aiIsoDate(u.date)) e.date = aiIsoDate(u.date);
+        if (u.minutes != null && u.minutes !== '') e.minutes = Math.max(0, parseFloat(u.minutes) || 0);
+        if (parseFloat(u.cal) > 0) e.cal = r1(parseFloat(u.cal));
+        else if ((u.minutes != null && u.minutes !== '') || parseFloat(u.mets) > 0) {
+          // 時間やMETsを直したときは消費カロリーも再計算（METs: 指定 > 変更前の値から逆算 > 種目名から）
+          const implied = old.minutes > 0 ? old.cal / (weight * old.minutes / 60) : 0;
+          const mets = parseFloat(u.mets) > 0 ? parseFloat(u.mets) : (implied > 0 ? implied : aiExerciseMetsByName(e.name));
+          const c = e.minutes > 0 && mets > 0 ? r1(mets * weight * e.minutes / 60) : 0;
+          if (c > 0) e.cal = c; else log.push('⚠️ 消費カロリーを再計算できなかったため、変更前の値のままです（calで指定してください）');
+        }
+        exChanged = true;
+        log.push(`✏️ 運動「${old.name}」を更新（${old.minutes || '-'}分 ${ri(old.cal)}kcal → ${e.minutes || '-'}分 ${ri(e.cal)}kcal）`);
+      }
+    }
+    // ── 運動記録: 削除 ──
+    else if (cmd.type === 'delete_exercise') {
+      const hasIds = cmd.id != null || Array.isArray(cmd.ids), hasDate = cmd.date || (Array.isArray(cmd.dates) && cmd.dates.length), name = String(cmd.name || '').trim();
+      if (!hasIds && !hasDate && !name) { log.push('⚠️ 削除する運動を特定できません（id・日付・種目名のいずれかが必要です）'); }
+      else {
+        let targets;
+        if (hasIds) { const ids = (Array.isArray(cmd.ids) ? cmd.ids : [cmd.id]).map(String); targets = exercises.filter(e => ids.includes(String(e.id))); }
+        else { const dates = (Array.isArray(cmd.dates) && cmd.dates.length ? cmd.dates : [cmd.date || currentDate]).map(aiIsoDate).filter(Boolean); targets = exercises.filter(e => dates.includes(e.date) && (!name || String(e.name || '').includes(name))); }
+        const del = targets.filter(e => !e.auto), skipped = targets.length - del.length;
+        if (del.length) { const delIds = new Set(del.map(e => e.id)); exercises = exercises.filter(e => !delIds.has(e.id)); exChanged = true; }
+        log.push(del.length ? `🗑️ 運動記録を${del.length}件削除（${del.map(e => `${e.name}`).join('、')}）` : '⚠️ 該当する運動記録がありませんでした');
+        if (skipped) log.push(`⚠️ 筋トレのセット記録から自動で作られた運動${skipped}件は削除しませんでした（筋トレ記録側で変更してください）`);
+      }
+    }
     // ── 未対応のコマンド種別 ──
     // 以前はここに何も無く、AIがタイプミスしたコマンドや未実装のコマンド種別を送ってきた場合、
     // 何のエラーも出さずに黙って無視していた（「AIに依頼したのに理由も無く失敗する」不具合の主因の一つ）。
@@ -6526,6 +6737,10 @@ function executeAiCommands(commands, backupLabel) {
   // 記録(entries)を変更するコマンド（add / delete_by_id / delete_by_date_meal / replace）は、以前は保存処理を呼んでおらず、
   // 次に別の操作で保存されるまで localStorage にもクラウドにも反映されなかった（アプリを閉じると消える・クラウドに上がらない不具合の主因）
   if (changed) save();
+  if (stChanged) {   // 筋トレ記録が変わった日は、運動記録への自動計上（セット数 → 消費kcal）をやり直す
+    stDates.forEach(syncStrengthCalories); saveStrength(); renderStrengthItems(); renderStrengthEval(); exChanged = true;
+  }
+  if (exChanged) { saveExercises(); renderExerciseItems(); if (typeof renderRecord === 'function') renderRecord(); }
   return log;
 }
 
@@ -6791,8 +7006,8 @@ function parseAiResponse(rawText) {
   return { parsed, displayText, jsonParseAttemptFailed };
 }
 // AIが返答の末尾のJSONで出す「操作コマンド」の種別（関数呼び出し(function call)ではない）
-const AI_COMMAND_TYPES = ['add','add_combo_food','add_custom_food','add_quick_seasoning','combo_food_from_log','delete_by_date_meal','delete_by_id',
-  'delete_combo_food','delete_custom_food','delete_quick_seasoning','edit_custom_food','edit_foods','register_combo_from_log','register_logged_food','replace'];
+const AI_COMMAND_TYPES = ['add','add_combo_food','add_custom_food','add_exercise','add_quick_seasoning','add_strength','combo_food_from_log','delete_by_date_meal','delete_by_id',
+  'delete_combo_food','delete_custom_food','delete_exercise','delete_quick_seasoning','delete_strength','edit_custom_food','edit_exercise','edit_foods','edit_strength','register_combo_from_log','register_logged_food','replace','scale_entries'];
 // AIが「未対応」「できない」「システムエラー」などを理由に実行を断っているか（実際には対応済みの操作でこう言われることがある）
 function claimsCannot(text) {
   return /未対応|対応していません|対応しておりません|サポートしていません|サポートされていません|利用できません|使用できません|使えません|システムエラー|エラーが発生|失敗しました|登録できません|実行できません|(削除|更新|追加|記録|保存|置き換え|変更|修正|反映)(することが)?できません/.test(String(text || ''));
@@ -6801,7 +7016,7 @@ function claimsCannot(text) {
 function looksLikeActionRequest(text) {
   const t = String(text || '').trim();
   if (/[?？]\s*$|教えて|ですか$|でしょうか$/.test(t)) return false;
-  return /登録|追加|記録|食べた|飲んだ|保存|入れて|いれて|削除|消して|置き換え|置換|変更|修正|直して|更新|反映/.test(t);
+  return /登録|追加|記録|食べた|飲んだ|保存|入れて|いれて|削除|消して|置き換え|置換|変更|修正|直して|更新|反映|走った|歩いた|泳いだ|漕いだ|運動した|トレーニングした|筋トレした|セット/.test(t);
 }
 // AIの返答が「実行しました」と完了を主張しているか
 function claimActionDoneGuard(text) { return claimsActionDone(text); }
@@ -6810,13 +7025,13 @@ function claimsActionDone(text) {
 }
 // データ全体の簡易シグネチャ（AI操作の前後で比較し、実際に何か変わったかを判定する）
 function aiStateSig() {
-  try { return JSON.stringify([entries, customFoods, comboFoods, quickSeasonings]); } catch (e) { return String(Math.random()); }
+  try { return JSON.stringify([entries, customFoods, comboFoods, quickSeasonings, exercises, strengthLog]); } catch (e) { return String(Math.random()); }
 }
 // 記録・登録の依頼か（削除・置換・変更の依頼は対象外：そちらは確認の聞き返しが正当な場合がある）
 function looksLikeRegistrationRequest(text) {
   const t = String(text || '');
   if (/削除|消して|消去|置き換え|置換|変更|修正|直して|リセット/.test(t)) return false;
-  return /登録|追加|記録|食べた|飲んだ|保存|入れて|いれて/.test(t);
+  return /登録|追加|記録|食べた|飲んだ|保存|入れて|いれて|走った|歩いた|泳いだ|漕いだ|運動した|トレーニングした|筋トレした|セット/.test(t);
 }
 // AIの返答が、量・値・目安などの数値を聞き返す内容か
 function looksLikeAskBack(text) {
@@ -6857,11 +7072,11 @@ function aiHttpErrorMessage(status, bodyText) {
   }
   return `サーバーから想定外の応答がありました（HTTP ${status}）。`;
 }
-async function aiPost(system, messages, lite) {
+async function aiPost(system, messages, lite, pinModel) {
   const res = await fetch('/.netlify/functions/ai-chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...(localStorage.getItem('appAccessToken') ? { 'X-App-Token': localStorage.getItem('appAccessToken') } : {}) },
-    body: JSON.stringify({ system: system + (lite ? AI_LITE_NOTE : ''), messages, ...(lite ? { lite: true } : {}) }),
+    body: JSON.stringify({ system: system + (lite ? AI_LITE_NOTE : ''), messages, ...(lite ? { lite: true } : {}), ...(pinModel ? { pin_model: pinModel } : {}) }),
   });
   const raw = await res.text(); let data = null; try { data = JSON.parse(raw); } catch (e) {}
   if (data === null) {   // HTMLなどJSON以外
@@ -7155,7 +7370,86 @@ JSONブロックは必ず \`\`\`json で始め \`\`\` で終わること。他�
   "message": "削除しました"
 }
 
+14. add_exercise — 運動記録（記録タブの「運動」）に追加する。食事の add とは別。
+    消費カロリーは、(a) cal を指定（スマートウォッチ等の実測値・ユーザーが教えた値を優先）、(b) mets と minutes を指定（アプリが METs × 体重（プロフィールの体重）× 時間 で計算）、
+    (c) 種目名が画面の種目一覧と一致すれば minutes だけでよい（ウォーキング3.5・ジョギング7.0・ランニング8.0・サイクリング6.0・水泳8.0・筋トレ4.5・ヨガ・ストレッチ3.0・バドミントン6.0・テニス7.0）。
+    一覧に無い運動（サッカー、縄跳び等）は、あなたが運動のMETs（身体活動のコンペンディウムの値）を推定して mets に入れる。時間も cal も分からないときは推測せず聞き返す。
+    date 省略=今日。複数日は dates。複数種目は items。
+{
+  "commands": [{
+    "type": "add_exercise",
+    "date": "2026-12-23",
+    "items": [{"name": "ジョギング", "minutes": 30}, {"name": "サッカー", "minutes": 60, "mets": 7.0}]
+  }],
+  "backup_label": "運動記録追加",
+  "message": "ジョギング30分とサッカー60分を記録しました"
+}
+
+15. edit_exercise — 既存の運動記録を修正（時間・消費カロリー・名前・日付）。id（コンテキストの【運動記録 直近】にある id:）で指定するか、date（省略=今日）＋name（部分一致）で1件に絞る。
+    minutes や mets を直すと消費カロリーも再計算される。cal を指定するとその値になる。「筋トレ（セット記録から自動）」は変更できない。
+{
+  "commands": [{"type": "edit_exercise", "id": 1766000000000, "updates": {"minutes": 45}}],
+  "backup_label": "運動時間修正",
+  "message": "運動時間を45分に直しました"
+}
+
+16. delete_exercise — 運動記録を削除。id / ids、または date(s)（＋name 部分一致）で指定する。id・日付・種目名のいずれも無い指定はしない（全消しを避ける）。
+{
+  "commands": [{"type": "delete_exercise", "date": "2026-12-23", "name": "ジョギング"}],
+  "backup_label": "運動記録削除",
+  "message": "ジョギングの記録を削除しました"
+}
+
+17. add_strength — 筋トレのセット記録（記録タブの「🏋 筋トレを記録」）に追加する。食事の add・運動の add_exercise とは別。筋肥大の評価・部位別ボリュームに使われる。
+    sets は [{kg, reps, rir, count}]: kg 必須（自重は0）、reps 回数（数えていなければ省略）、rir 余力 0〜5（0=限界、1=あと1回できそう … 5=ウォームアップ程度。分からなければ省略）、count セット数（省略=1。同じ重量・回数のセットをまとめて書ける）。
+    種目は ex（種目key）か name で指定する。内蔵の種目に当てはまらないときは name と muscles（鍛える部位key、複数可）を付ける。当てはまるか迷うときは推測せずユーザーに確認する。
+    ${aiStrengthRefText()}
+    date 省略=今日。複数種目は items。「60kgで8回を3セット」→ {"kg":60,"reps":8,"count":3}。
+    筋トレをセットで記録すると、セット数から消費カロリーが運動記録に自動計上される（1日1件）。同じ筋トレを add_exercise でも重ねて登録しない（二重計上になる）。
+{
+  "commands": [{
+    "type": "add_strength",
+    "items": [
+      {"ex": "bench", "sets": [{"kg": 60, "reps": 8, "rir": 2, "count": 3}]},
+      {"name": "アブローラー", "muscles": ["abs"], "sets": [{"kg": 0, "reps": 10, "count": 2}]}
+    ]
+  }],
+  "backup_label": "筋トレ記録追加",
+  "message": "ベンチプレス60kg×8を3セット、アブローラー10回を2セット記録しました"
+}
+
+18. edit_strength — 既存の筋トレ記録の修正。id（コンテキストの【筋トレ記録 直近14日】にある id:）か、date（省略=今日）＋name で1件に絞る。updates.sets を渡すとセット全体が置き換わる（部分的な修正でも、直したあとの全セットを書く）。種目の変更は updates.ex または name(+muscles)、日付の変更は updates.date。
+{
+  "commands": [{"type": "edit_strength", "id": 1766000000000, "updates": {"sets": [{"kg": 62.5, "reps": 8, "count": 3}]}}],
+  "backup_label": "筋トレ記録修正",
+  "message": "重量を62.5kgに直しました"
+}
+
+19. delete_strength — 筋トレ記録を削除。id / ids、または date(s)（＋name 部分一致）で指定する。id・日付・種目名のいずれも無い指定はしない。
+{
+  "commands": [{"type": "delete_strength", "date": "2026-12-23", "name": "ベンチ"}],
+  "backup_label": "筋トレ記録削除",
+  "message": "ベンチプレスの記録を削除しました"
+}
+
+20. scale_entries — 記録済みの食品の量を、合計が〇gになるよう（または全部〇倍に）一括で調整する。アプリが各記録に比例配分し、栄養値も一緒に再計算する。
+    「〇〇を合計△gにして」「正規化して」「全部半分に」「減らして/増やして」のような依頼は、replace や add で記録を書き直さず、必ずこのコマンドにする（書き直すと出力が長くなり、応答の制限時間内に終わらない）。
+    names: 対象の食品名（部分一致。複数可。例 "枝豆" は「冷凍枝豆」も含む）。期間は from / to（両端を含む。省略=表示中の日だけ）、または date / dates。meal で食事区分を絞れる。
+    量の指定は target_total（調整後の合計。単位は記録の単位。丸めてもぴったり合う）か factor（一律の倍率）のどちらか。食品ごとに別のコマンドにする。
+    単位が混ざる食品（g と 個 など）は調整されない。現在の合計は【食品別の合計】の値を使う。
+{
+  "commands": [
+    {"type": "scale_entries", "names": ["枝豆"], "from": "2026-12-13", "to": "2026-12-26", "target_total": 500},
+    {"type": "scale_entries", "names": ["コーン"], "from": "2026-12-13", "to": "2026-12-26", "target_total": 600}
+  ],
+  "backup_label": "枝豆とコーンの量を調整",
+  "message": "枝豆を合計500g、コーンを合計600gになるよう、各記録に比例配分して調整しました"
+}
+
 【コマンド選択の判断基準（重要）】
+- 食品の合計量・平均の質問（「この2週間で枝豆を何g食べた？」）は、【食品別の合計】の値をそのまま使う（暗算しない）。内訳を示すときも、記録の値から足し算し直して矛盾が無いか確かめる
+- 「ベンチプレス60kgを8回3セット」「スクワット100kg×5×5」のように重量・回数・セットを言われたら → add_strength（add_exercise ではない）。「ジムで筋トレした」だけで重量・セットが分からない → add_exercise（運動時間）か、重量・セットを聞き返す
+- 「走った」「30分歩いた」「ジムで筋トレした」「運動を記録して」→ add_exercise（食事の add ではない）。「〇分を△分に直して」→ edit_exercise、「運動の記録を消して」→ delete_exercise（筋トレの重量×回数のセット記録は add_strength / edit_strength / delete_strength）
 - 「〇〇を食べた」「〇〇を追加して」→ add（食事記録に追加）
 - 「〇〇をクイック登録に追加して」「〇〇をワンタップで登録できるようにして」など、食品DBの何かをボタン化したい依頼 → add_quick_seasoning（対象の食品がコンテキストの食品DBに実在するか不確かならsearch_food_dbで先に確認する）
 - 「（今日/昨日/〇月〇日の）朝食/昼食/夕食の〇〇を食品DBに登録して」「さっき記録した〇〇を保存して」など、既に記録済みの食品を指す依頼 → register_logged_food（コンテキストの食事記録からid付きで該当項目を探し、その id を entry_id に使う。栄養値は絶対に自分で計算し直さない）
@@ -7226,23 +7520,24 @@ JSONブロックは必ず \`\`\`json で始め \`\`\` で終わること。他�
     let rawText = '';
     // 時間切れ（応答がHTMLエラーページ/504）のときは、思考を止めて出力も絞った「軽量モード」で1回だけ自動で再試行する
     let lite = false;
+    let pinModel = null;   // 関数呼び出しのやりとり中は同じモデルで続ける（thoughtSignature は発行したモデルでしか使えない）
     let busyRetried = false;
     const callAi = async (msgs) => {
       let d;
-      try { d = await aiPost(systemPrompt, msgs, lite); }
+      try { d = await aiPost(systemPrompt, msgs, lite, pinModel); }
       catch (e) {
         if (e.httpStatus === 503 && !e.timeoutLike && !busyRetried) {
           // サーバー側の再試行・代替モデルでも503（Geminiが混雑中）。少し待ってアプリ側からもう一度だけ試す
           busyRetried = true;
           showToast('⏳ AIが混雑しています。少し待って再試行しています…', 4000);
           await new Promise(r => setTimeout(r, AI_BUSY_RETRY_MS));
-          d = await aiPost(systemPrompt, msgs, lite);
+          d = await aiPost(systemPrompt, msgs, lite, pinModel);
         } else {
           if (lite || !e.timeoutLike) throw e;
           lite = true;
           logError('AI通信', `時間切れのため軽量モードで再試行します（${e.message}）`, `HTTP ${e.httpStatus || '-'} ${e.bodyHead || ''}`);
           showToast('⏱ 時間切れのため、軽量モードで再試行しています…', 4000);
-          d = await aiPost(systemPrompt, msgs, true);
+          d = await aiPost(systemPrompt, msgs, true, pinModel);
         }
       }
       noteAiRecovery(d);
@@ -7277,7 +7572,9 @@ JSONブロックは必ず \`\`\`json で始め \`\`\` で終わること。他�
           logError('AI関数呼び出し', `AIが関数として「${name}」を呼び出しました（使える関数は search_food_db のみ。${isCmd ? '操作コマンド名を関数として呼んだ' : '存在しない関数'}）`,
             JSON.stringify(args || {}).slice(0, 1500));
         }
-        workingMessages.push({ role: 'assistant', parts: [{ functionCall: { name, args } }] });
+        // Geminiが付けた thoughtSignature は、functionCall と同じ part にそのまま戻す（欠けると「missing a thought_signature」の400になる）
+        pinModel = data.model || pinModel;
+        workingMessages.push({ role: 'assistant', parts: [{ functionCall: { name, args }, ...(data.thoughtSignature ? { thoughtSignature: data.thoughtSignature } : {}) }] });
         // Gemini が受け付ける role は user / model のみ（'function' は 400「Role 'function' is not supported」になる）
         workingMessages.push({ role: 'user', parts: [{ functionResponse: { name, response: { result: toolResult } } }] });
         continue; // 検索結果を渡してもう一度Geminiに問い合わせる

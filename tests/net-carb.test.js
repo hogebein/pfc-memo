@@ -27,7 +27,7 @@ setTimeout(async () => {
     let csv = ''; w.downloadCsv = rows => { csv = rows.join('\n'); };
     ev("document.getElementById('csvFrom').value='';document.getElementById('csvTo').value=''"); w.exportCSV();
     const lines = csv.split('\n'), head = lines[0].split(','), idx = head.indexOf('net_carb');
-    t('entries CSV has a net_carb column between fiber_insoluble and net_cal', idx > 0 && head[idx - 1] === 'fiber_insoluble' && head[idx + 1] === 'net_cal');
+    t('entries CSV has a net_carb column right after fiber_insoluble (followed by the day columns)', idx > 0 && head[idx - 1] === 'fiber_insoluble' && head[idx + 1] === 'day_bmr_kcal');
     const cells = r => w.eval(`parseCsvLine(${JSON.stringify(r)})`);
     const r1c = lines.slice(1).map(cells).find(c => c[2] === 'オートミール');
     t('entries CSV row: net_carb = 29.5 and every row has as many cells as headers', r1c && near(parseFloat(r1c[idx]), 29.5) && lines.slice(1, 4).every(l => cells(l).length === head.length));

@@ -346,7 +346,8 @@
       transition: box-shadow var(--transition);
     }
     .meal-block-header { display: flex; align-items: center; justify-content: space-between; padding: 11px 13px; }
-    .meal-block-left { display: flex; align-items: center; gap: 10px; }
+    .meal-block-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1 1 auto; }   /* ボタンが2つになっても、狭い画面では説明の方が折り返す */
+    .meal-block-left > div:last-child { min-width: 0; }
     .meal-icon { width: 32px; height: 32px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 15px; flex-shrink: 0; }
     .meal-name { font-size: 13px; font-weight: 700; }
     .meal-sub { font-size: 11px; color: var(--text-sub); margin-top: 1px; }
@@ -357,6 +358,19 @@
       white-space: nowrap; transition: all var(--transition);
     }
     .meal-add-btn:active { transform: scale(.93); }
+    .meal-head-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; margin-left: 8px; }
+    .meal-clear-btn {
+      font-size: 11px; font-weight: 600; padding: 6px 9px;
+      border-radius: var(--radius-sm); border: 1.5px solid var(--border);
+      background: none; cursor: pointer; color: var(--text-sub); white-space: nowrap;
+    }
+    .meal-clear-btn:active { transform: scale(.93); }
+    .day-clear-row { text-align: center; margin: 2px 0 14px; }
+    .day-clear-btn {
+      font-size: 12px; padding: 8px 14px; border-radius: var(--radius-sm); cursor: pointer;
+      border: 1.5px solid var(--border); background: none; color: var(--text-sub);
+    }
+    .day-clear-btn:active { transform: scale(.97); }
     .meal-add-btn.active-add { background: var(--accent); color: #fff; border-color: var(--accent); box-shadow: 0 2px 6px rgba(50,102,173,.3); }
     .meal-items { padding: 0 13px 10px; }
     .log-item {
@@ -695,11 +709,6 @@
       <details id="detailsDrawer" style="margin-bottom:8px">
         <summary>詳細を見る</summary>
         <div style="padding-top:8px;display:flex;flex-direction:column;gap:8px">
-          <!-- 実質カロリー -->
-          <div>
-            <div style="font-size:10px;font-weight:700;color:var(--text-sub);letter-spacing:.06em;margin-bottom:4px">⚡ 実質カロリー <span id="netCalBadge" style="font-size:11px;font-weight:600;color:var(--accent)"></span></div>
-            <div id="netCard"></div>
-          </div>
           <!-- エネルギー内訳 -->
           <div id="energyBreakdown"></div>
           <!-- ミクロ栄養素 -->
@@ -1021,8 +1030,8 @@
       <div class="card">
         <div class="sl">CSVエクスポート</div>
         <p style="font-size:12px;color:var(--text-sub);margin-bottom:8px;line-height:1.6">
-          <b>CSVダウンロード</b>: 食事記録（カロリー・PFC・ミクロ栄養素・実質カロリー）。<b>各行の右端に、その日のBMR・TDEE・総消費・摂取・実質収支</b>が付きます。ファイルの末尾には、日別の消費カロリー表（計算式つき）も付きます。<br>
-          <b>日別CSV</b>: TDEE・運動・摂取・実質収支・計算式だけを、期間内の全日（記録のない日も）1つの表にしたファイルです。<br>
+          <b>CSVダウンロード</b>: 食事記録（カロリー・PFC・ミクロ栄養素）。<b>各行の右端に、その日のBMR・TDEE・総消費・摂取・収支</b>が付きます。ファイルの末尾には、日別の消費カロリー表（計算式つき）も付きます。<br>
+          <b>日別CSV</b>: TDEE・運動・摂取・収支・計算式だけを、期間内の全日（記録のない日も）1つの表にしたファイルです。<br>
           <b>筋トレCSV</b>: 1セット1行（重量・回数・RIR・ボリューム）と、週×部位ごとの有効セット数の表です。</p>
         <div class="row" style="margin-bottom:10px"><div class="field"><label>開始日</label><input type="date" id="csvFrom"></div><div class="field"><label>終了日</label><input type="date" id="csvTo"></div></div>
         <div class="csv-out"><button class="btn btn-primary" onclick="exportCSV()">📥 CSVダウンロード</button><button class="btn" onclick="exportCSV('copy')" title="クリップボードにコピー">📋 コピー</button></div>

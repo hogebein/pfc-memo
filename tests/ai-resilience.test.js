@@ -60,9 +60,32 @@ setTimeout(async () => {
       plan = [gErr(503), gErr(503), gErr(400, 'thinking unsupported')]; urls = [];
       o = await call(file, {}, msgs);
       t(`${tag}: a failing fallback does not hide the original error`, o.status === 503);
-      let sent = null; plan = [opt => { sent = JSON.parse(opt.body); return gOk('r'); }];
+      var sent = null; plan = [opt => { sent = JSON.parse(opt.body); return gOk('r'); }];
       await call(file, {}, { messages: [{ role: 'user', content: 'q' }, { role: 'assistant', parts: [{ functionCall: { name: 'search_food_db', args: { query: 'a' } } }] }, { role: 'function', parts: [{ functionResponse: { name: 'search_food_db', response: { result: 'x' } } }] }] });
       t(`${tag}: legacy role 'function' is sent to Gemini as 'user'`, sent.contents.map(c => c.role).join() === 'user,model,user');
+      // ── thoughtSignature（Gemini 2.5/3 は関数呼び出しの署名を次のリクエストに戻さないと400）──
+      const gFc = sig => ({ ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ functionCall: { name: 'search_food_db', args: { query: 'さば' } }, ...(sig ? { thoughtSignature: sig } : {}) }] }, finishReason: 'STOP' }] }) });
+      plan = [gFc('SIG-ABC==')]; urls = [];
+      o = await call(file, {}, msgs);
+      t(`${tag}: a functionCall response carries its thoughtSignature back to the app`, o.status === 200 && o.json.functionCall.name === 'search_food_db' && o.json.thoughtSignature === 'SIG-ABC==' && o.json.model === 'gemini-2.5-flash');
+      plan = [gFc(null)]; o = await call(file, {}, msgs);
+      t(`${tag}: no signature from Gemini → no thoughtSignature key`, o.status === 200 && !('thoughtSignature' in o.json));
+      const loopHistory = [{ role: 'user', content: 'q' }, { role: 'assistant', parts: [{ functionCall: { name: 'search_food_db', args: { query: 'a' } }, thoughtSignature: 'SIG-ABC==' }] }, { role: 'user', parts: [{ functionResponse: { name: 'search_food_db', response: { result: 'x' } } }] }];
+      sent = null; plan = [opt => { sent = JSON.parse(opt.body); return gOk('r'); }]; urls = [];
+      await call(file, {}, { messages: loopHistory });
+      t(`${tag}: the signature is forwarded to Gemini unchanged, in the same part as the functionCall`, sent.contents[1].parts[0].thoughtSignature === 'SIG-ABC==' && !!sent.contents[1].parts[0].functionCall && sent.contents[1].role === 'model');
+      plan = [gOk('pinned')]; urls = [];
+      o = await call(file, {}, { messages: loopHistory, pin_model: 'gemini-2.5-flash-lite' });
+      t(`${tag}: during a tool loop the pinned model (the one that issued the signature) is used`, urls.join() === 'gemini-2.5-flash-lite' && o.json.model === 'gemini-2.5-flash-lite' && !o.json.fallback);
+      plan = [gErr(503), gErr(503), gOk('never')]; urls = [];
+      o = await call(file, {}, { messages: loopHistory });
+      t(`${tag}: during a tool loop there is NO cross-model fallback (signatures are model-specific): retry same model only`, o.status === 503 && urls.join() === 'gemini-2.5-flash,gemini-2.5-flash');
+      plan = [gOk('x')]; urls = [];
+      await call(file, {}, { messages: loopHistory, pin_model: 'gemini-evil' });
+      t(`${tag}: an unknown pin_model is ignored`, urls.join() === 'gemini-2.5-flash');
+      plan = [gOk('x')]; urls = [];
+      await call(file, {}, { messages: msgs.messages, pin_model: 'gemini-2.5-flash-lite' });
+      t(`${tag}: pin_model has no effect outside a tool loop (a new question starts on the primary model)`, urls.join() === 'gemini-2.5-flash');
     }
     global.fetch = real;
 
@@ -72,6 +95,45 @@ setTimeout(async () => {
     const second = r.calls[1].messages;
     t('search_food_db loop: functionResponse is sent with role user (not function)', r.calls.length === 2 && second[second.length - 1].role === 'user' && !!second[second.length - 1].parts[0].functionResponse && !second.some(m => m.role === 'function'));
     t('search_food_db loop: the model functionCall part keeps its place before the response', !!second[second.length - 2].parts[0].functionCall);
+
+    // ── クライアント: thoughtSignature の返送とモデル固定 ──
+    r = await ask(n => n === 1 ? resp(200, JSON.stringify({ ...fcSearch, thoughtSignature: 'SIG-XYZ==', model: 'gemini-2.5-flash-lite' })) : resp(200, okBody('検索しました')));
+    const step2 = r.calls[1].messages, modelTurn = step2[step2.length - 2];
+    t('thoughtSignature from the server is put back in the same part as the functionCall', modelTurn.role === 'assistant' && modelTurn.parts[0].thoughtSignature === 'SIG-XYZ==' && !!modelTurn.parts[0].functionCall);
+    t('the follow-up request is pinned to the model that issued the signature; the first request is not pinned', r.calls[1].pin_model === 'gemini-2.5-flash-lite' && !('pin_model' in r.calls[0]));
+    r = await ask(n => n === 1 ? resp(200, JSON.stringify({ ...fcSearch, model: 'gemini-2.5-flash' })) : resp(200, okBody('署名なし')));
+    const step2b = r.calls[1].messages;
+    t('no signature from the server → the part has no thoughtSignature key (nothing invented)', !('thoughtSignature' in step2b[step2b.length - 2].parts[0]) && r.calls[1].pin_model === 'gemini-2.5-flash');
+
+    // ── 結合テスト: アプリ → 実際のプロキシ → 署名を厳密に検証する偽Gemini（本番の400「missing a thought_signature」の再現）──
+    {
+      const handler = loadFn('netlify/functions/ai-chat.js', {}).handler;
+      const realFetch = global.fetch; const seen = [];
+      const e2e = async (primaryFailsFirst) => {
+        seen.length = 0; let step1Done = false;
+        // 偽Gemini: functionCall を履歴に含むリクエストは、署名が「そのモデルが発行したもの」でなければ400
+        global.fetch = async (url, opt) => {
+          const model = url.match(/models\/([^:]+):/)[1], b = JSON.parse(opt.body); seen.push(model);
+          const fcParts = b.contents.flatMap(c => c.parts || []).filter(p => p.functionCall);
+          if (fcParts.some(p => !p.thoughtSignature)) return { ok: false, status: 400, json: async () => ({ error: { code: 400, message: 'Function call is missing a thought_signature in functionCall parts.' } }) };
+          if (fcParts.some(p => p.thoughtSignature !== 'sig:' + model)) return { ok: false, status: 400, json: async () => ({ error: { code: 400, message: 'Invalid thought_signature for this model.' } }) };
+          if (!fcParts.length) {   // 1回目: 主モデルが混雑していれば503（→代替モデルが応答）
+            if (primaryFailsFirst && model === 'gemini-2.5-flash') return { ok: false, status: 503, json: async () => ({ error: { code: 503, message: 'overloaded' } }) };
+            return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ functionCall: { name: 'search_food_db', args: { query: 'さば' } }, thoughtSignature: 'sig:' + model }] }, finishReason: 'STOP' }] }) };
+          }
+          return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: '検索結果を踏まえた回答' }] }, finishReason: 'STOP' }] }) };
+        };
+        w.fetch = async (url, opt) => { const o = await handler({ httpMethod: 'POST', headers: {}, body: opt.body }); return resp(o.statusCode, o.body); };
+        ev('aiHistory=[];errorLog=[]'); $('aiChatBox').innerHTML = ''; w.showToast = () => {};
+        $('aiInput').value = 'さばの栄養を教えて'; $('aiInput').disabled = false; await w.sendAiMessage(); await sleep(60);
+        global.fetch = realFetch;
+        return { text: chat(), models: seen.slice(), errors: ev('JSON.stringify(errorLog)') };
+      };
+      let e = await e2e(false);
+      t('E2E: search_food_db tool loop succeeds with a signature-enforcing Gemini (was: 400 missing thought_signature)', /検索結果を踏まえた回答/.test(e.text) && !/thought_signature/.test(e.text + e.errors) && e.models.join() === 'gemini-2.5-flash,gemini-2.5-flash');
+      e = await e2e(true);
+      t('E2E: primary 503 on step 1 → fallback issues the signature → step 2 stays on that model and succeeds', /検索結果を踏まえた回答/.test(e.text) && !/thought_signature|Invalid/.test(e.text + e.errors) && e.models.slice(-1)[0] === 'gemini-2.5-flash-lite' && e.models.filter(m => m === 'gemini-2.5-flash-lite').length === 2);
+    }
 
     // ── クライアント: 操作コマンドを関数として呼んだ ──
     const fcFood = { functionCall: { name: 'add_custom_food', args: { message: '「テスト食品」を登録しました', backup_label: '食品登録', foods: [{ name: 'テスト食品ZZ', per: '1個', cal: 130, p: 3, f: 2, c: 24 }] } } };

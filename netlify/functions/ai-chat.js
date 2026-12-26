@@ -70,6 +70,12 @@ exports.handler = async (event) => {
     };
   });
 
+  // Gemini 2.5/3 の思考モデルは、関数呼び出し(functionCall)に暗号化された thoughtSignature を付けて返し、次のリクエストでそのまま返すことを求める（無いと400）。
+  // 署名は発行したモデルでしか使えないため、関数のやりとりの途中（履歴に functionCall がある）では、同じモデルで続け、代替モデルへの切り替えはしない
+  const inToolLoop = body.messages.some(m => Array.isArray(m.parts) && m.parts.some(p => p && p.functionCall));
+  const pinned = (typeof body.pin_model === 'string' && (body.pin_model === GEMINI_MODEL || (FALLBACK_MODEL && body.pin_model === FALLBACK_MODEL))) ? body.pin_model : '';
+  const primary = (inToolLoop && pinned) ? pinned : GEMINI_MODEL;
+
   const geminiBody = {
     contents,
     ...(systemInstruction ? { systemInstruction } : {}),
@@ -124,19 +130,19 @@ exports.handler = async (event) => {
       } finally { clearTimeout(timer); }
     };
     const isTransient = c => c === 500 || c === 502 || c === 503;
-    let hit = await tryModel(GEMINI_MODEL, true);
+    let hit = await tryModel(primary, true);
     if (!hit.res.ok && isTransient(hit.res.status) && deadline - Date.now() > RETRY_DELAY_MS + MIN_RETRY_MS) {
       await sleep(RETRY_DELAY_MS);
-      const again = await tryModel(GEMINI_MODEL, false);
+      const again = await tryModel(primary, false);
       if (again) hit = again;
     }
-    if (!hit.res.ok && (isTransient(hit.res.status) || hit.res.status === 429) && FALLBACK_MODEL) {
+    if (!hit.res.ok && (isTransient(hit.res.status) || hit.res.status === 429) && FALLBACK_MODEL && !inToolLoop) {
       const fb = await tryModel(FALLBACK_MODEL, false);
       if (fb && fb.res.ok) hit = fb;   // 代替モデルも失敗したときは、主モデルのエラーをそのまま返す
     }
     const res = hit.res, data = hit.data;
     // 成功時に返す付帯情報（アプリ側のエラーログに「混雑のため再試行／代替モデルで応答」と残す）
-    const meta = { model: hit.model, ...(hit.model !== GEMINI_MODEL ? { fallback: true } : {}), ...(tried.length > 1 ? { attempts: tried.length, tried: tried.join(', ') } : {}) };
+    const meta = { model: hit.model, ...(hit.model !== primary ? { fallback: true } : {}), ...(tried.length > 1 ? { attempts: tried.length, tried: tried.join(', ') } : {}) };
 
     if (!res.ok) {
       // Gemini エラーを日本語で分かりやすく返す
@@ -176,7 +182,7 @@ exports.handler = async (event) => {
     const text = candidate?.content?.parts?.map(p => p.text || '').join('') || '';
     const functionCallPart = candidate?.content?.parts?.find(p => p.functionCall);
     if (functionCallPart) {
-      return json(200, { functionCall: functionCallPart.functionCall, ...meta });
+      return json(200, { functionCall: functionCallPart.functionCall, ...(typeof functionCallPart.thoughtSignature === 'string' ? { thoughtSignature: functionCallPart.thoughtSignature } : {}), ...meta });
     }
     return json(200, { content: [{ type: 'text', text }], usage: data.usageMetadata || null, ...meta });
 
