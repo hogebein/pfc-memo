@@ -1707,6 +1707,7 @@ function renderRecord() {
   restoreAddSearchAfterRender(searchBefore);
   renderExerciseItems();
   renderMoodCard();
+  renderSelectionUI();
 }
 
 // ── Search ──
@@ -2200,6 +2201,7 @@ function dragRowFromEvent(ev) {
   const row = t.closest('.log-item[data-eid]'); return row && row.closest('#mealBlocks') ? row : null;
 }
 function dragPointerStart(ev, x, y) {
+  if (_selectMode) return;
   const row = dragRowFromEvent(ev); if (!row || DRAG.active) return;
   dragCancelPending(); DRAG.pending = { row, x, y };
   DRAG.timer = setTimeout(() => dragBegin(row, x, y), DRAG_HOLD_MS);
@@ -2464,22 +2466,30 @@ function executeCopyDay() {
   // バックアップ
   takeAiBackup(`${dateLabel(fromDate)}→${dateLabel(currentDate)}コピー前`);
 
+  const removed = overwrite ? { entries: entries.filter(e => e.date === currentDate),
+    exercises: copyEx ? exercises.filter(e => e.date === currentDate && e.auto !== 'strength') : [],
+    strength: copyEx ? strengthLog.filter(e => e.date === currentDate) : [] } : {};
+  const added = { entries: [], exercises: [], strength: [] };
+
   // 食事コピー
   if (overwrite) entries = entries.filter(e => e.date !== currentDate);
   const now = Date.now();
   fromEntries.forEach((e, i) => {
-    entries.push({ ...e, id: now + i, date: currentDate });
+    const c = { ...JSON.parse(JSON.stringify(e)), id: now + i, date: currentDate };
+    entries.push(c); added.entries.push(c);
   });
 
   // 運動コピー
   if (copyEx) {
     if (overwrite) exercises = exercises.filter(e => e.date !== currentDate);
     fromEx.filter(e => e.auto !== 'strength').forEach((e, i) => {
-      exercises.push({ ...e, id: now + 10000 + i, date: currentDate });
+      const c = { ...e, id: now + 10000 + i, date: currentDate };
+      exercises.push(c); added.exercises.push(c);
     });
     if (overwrite) strengthLog = strengthLog.filter(e => e.date !== currentDate);
     strengthLog.filter(e => e.date === fromDate).map(e => ({ ...e, sets: e.sets.map(x => ({ ...x })) })).forEach((e, i) => {
-      strengthLog.push({ ...e, id: now + 20000 + i, date: currentDate });
+      const c = { ...e, id: now + 20000 + i, date: currentDate };
+      strengthLog.push(c); added.strength.push(c);
     });
     syncStrengthCalories(currentDate);
   }
@@ -2493,6 +2503,7 @@ function executeCopyDay() {
   const copied = fromEntries.length + (copyEx ? fromEx.length : 0);
   if(msg){msg.className='status-msg status-ok';msg.textContent=`✅ ${copied}件をコピーしました`;}
   setTimeout(() => closeCopyDayModal(), 1200);
+  offerCopyUndo(`${copied}件をコピーしました`, added, removed);
 }
 
 // ── 食品登録 量クイック選択 ──
@@ -3463,8 +3474,26 @@ function renderCopyPanel() {
 }
 function copyMeal(date, meal) {
   const target=document.getElementById('copyTarget').value;
-  getDayEntries(date).filter(e=>e.meal===meal).forEach(e=>entries.push({...e,id:Date.now()+Math.random(),date:currentDate,meal:target}));
+  const added = cloneEntries(getDayEntries(date).filter(e=>e.meal===meal), currentDate, target);
+  if (!added.length) return;
   save(); renderRecord(); renderCalendar();
+  offerCopyUndo(`${target}に${added.length}件コピーしました`, { entries: added });
+}
+
+// コピーの取り消し: 足したものだけを消し、上書きで消えたものを戻す（その後の他の操作は残る）
+function offerCopyUndo(msg, added, removed = {}) {
+  const ids = a => new Set((a || []).map(x => x.id));
+  showUndoToast(msg, () => {
+    const eIds = ids(added.entries), xIds = ids(added.exercises), sIds = ids(added.strength);
+    const back = (arr, gone, rm) => arr.filter(x => !gone.has(x.id)).concat((rm || []).filter(r => !arr.some(x => x.id === r.id && !gone.has(x.id))));
+    entries = back(entries, eIds, removed.entries);
+    const dates = new Set([...(added.strength || []), ...(removed.strength || [])].map(x => x.date));
+    exercises = back(exercises, xIds, removed.exercises);
+    strengthLog = back(strengthLog, sIds, removed.strength);
+    dates.forEach(syncStrengthCalories);
+    save(); saveExercises(); saveStrength();
+    renderRecord(); renderCalendar(); renderExerciseItems(); renderStrengthItems(); renderStrengthEval();
+  });
 }
 
 // ── Stats ──
@@ -5677,6 +5706,7 @@ function renderAuthUI() {
 
 // ── Tab switch ──
 function switchTab(t) {
+  if (t !== 'ai') stopVoiceInput(true);
   ['record','stats','custom','csv','profile','garmin','ai'].forEach(id => {
     document.getElementById('panel-'+id).classList.toggle('active', id===t);
     document.getElementById('nav-'+id).classList.toggle('active', id===t);
@@ -5711,14 +5741,57 @@ function takeAiBackup(label) {
     quickSeasonings: JSON.parse(JSON.stringify(quickSeasonings)),
     exercises: JSON.parse(JSON.stringify(exercises)),
     strengthLog: JSON.parse(JSON.stringify(strengthLog)),
+    body: JSON.parse(JSON.stringify(bodyState())),
     timestamp: new Date().toISOString(),
   });
   if (aiBackups.length > AI_BACKUP_MAX) aiBackups.shift();
   renderAiBackupList();
+  persistAiBackups();
+}
+
+// バックアップは端末(IndexedDB)にも保存し、再読み込みしても使えるようにする。
+// localStorage は容量が小さく、記録本体の保存を圧迫するので使わない。IndexedDB が使えない環境ではメモリ上だけになる
+const AI_BACKUP_DB = 'pfcAiBackups';
+function aiBackupStore(mode, run) {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') return resolve(undefined);
+    const open = indexedDB.open(AI_BACKUP_DB, 1);
+    open.onupgradeneeded = () => { open.result.createObjectStore('kv'); };
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result, tx = db.transaction('kv', mode), req = run(tx.objectStore('kv'));
+      tx.oncomplete = () => { db.close(); resolve(req.result); };
+      tx.onerror = tx.onabort = () => { db.close(); reject(tx.error); };
+    };
+  });
+}
+function aiBackupStoreFailed(e) {
+  try { logError('ローカル保存', `AIバックアップを端末に保存・読込できませんでした（${(e && (e.name || e.message)) || e}）`, '再読み込みすると、バックアップ一覧が失われる場合があります'); } catch (e2) {}
+}
+let _aiBackupsLoaded = null, _aiBackupWrite = Promise.resolve();
+function loadAiBackups() {
+  if (!_aiBackupsLoaded) _aiBackupsLoaded = aiBackupStore('readonly', st => st.get('list')).then(list => {
+    if (Array.isArray(list)) aiBackups = list.concat(aiBackups).slice(-AI_BACKUP_MAX);   // 読み込み中に作られた分は後ろに残す
+    renderAiBackupList();
+  }).catch(aiBackupStoreFailed);
+  return _aiBackupsLoaded;
+}
+function persistAiBackups() {   // 保存済みの一覧を読み込んでから書く（読む前に書くと過去の分が消える）
+  _aiBackupWrite = _aiBackupWrite.then(loadAiBackups).then(() => aiBackupStore('readwrite', st => st.put(aiBackups.slice(), 'list'))).catch(aiBackupStoreFailed);
+  return _aiBackupWrite;
+}
+
+// 画面の「復元」ボタン。過去の分は後から加えた記録も戻ってしまうので、確認して、直前の状態も残す
+function confirmRestoreAiBackup(idx) {
+  const bk = aiBackups[idx];
+  if (!bk) return;
+  if (!confirm(`「${bk.label}」（${fmtBackupTime(bk.timestamp)}）の時点に戻します。\nこれより後に追加・変更した記録や食品も、その時点の内容になります。\n（直前の状態は「復元前」として残ります）`)) return;
+  takeAiBackup('復元前');
+  restoreAiBackup(aiBackups.indexOf(bk) >= 0 ? aiBackups.indexOf(bk) : bk);
 }
 
 function restoreAiBackup(idx) {
-  const bk = aiBackups[idx];
+  const bk = typeof idx === 'object' ? idx : aiBackups[idx];   // 一覧から押し出された直後の世代は、本体を直接渡す
   if (!bk) return;
   entries = JSON.parse(JSON.stringify(bk.entries));
   if (bk.customFoods) customFoods = JSON.parse(JSON.stringify(bk.customFoods));
@@ -5726,6 +5799,7 @@ function restoreAiBackup(idx) {
   if (bk.quickSeasonings) quickSeasonings = JSON.parse(JSON.stringify(bk.quickSeasonings));
   if (bk.strengthLog) { strengthLog = JSON.parse(JSON.stringify(bk.strengthLog)); saveStrength(); renderStrengthItems(); renderStrengthEval(); }   // 筋トレ記録のAI操作も元に戻す
   if (bk.exercises) { exercises = JSON.parse(JSON.stringify(bk.exercises)); saveExercises(); }   // 運動記録のAI操作も元に戻す（運動に対応する前のバックアップには含まれない）
+  if (bk.body) restoreBodyState(bk.body);   // 歩数・体重・目標・調子（対応前のバックアップには含まれない）
   save(); saveCustom(); saveQuickSeasonings(); renderRecord(); renderCalendar(); renderExerciseItems();
   if (typeof renderCustomFoodList === 'function') renderCustomFoodList();
   if (typeof renderComboFoodList === 'function') renderComboFoodList();
@@ -5737,6 +5811,7 @@ function restoreAiBackup(idx) {
 function deleteAiBackup(idx) {
   aiBackups.splice(idx, 1);
   renderAiBackupList();
+  persistAiBackups();
 }
 
 function fmtBackupTime(iso) {
@@ -5755,10 +5830,10 @@ function renderAiBackupList() {
     const idx = aiBackups.length - 1 - ri;
     return `<div style="display:flex;align-items:center;gap:6px;padding:5px 0;border-bottom:1px solid var(--border)">
       <div style="flex:1;min-width:0">
-        <div style="font-size:12px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${bk.label}</div>
+        <div style="font-size:12px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${stEsc(bk.label)}</div>
         <div style="font-size:10px;color:var(--text-sub)">${fmtBackupTime(bk.timestamp)}　${bk.entries.length}件</div>
       </div>
-      <button onclick="restoreAiBackup(${idx})" style="background:#e8f0fe;color:#3266ad;border:none;border-radius:7px;padding:4px 9px;font-size:11px;cursor:pointer;white-space:nowrap">復元</button>
+      <button onclick="confirmRestoreAiBackup(${idx})" style="background:#e8f0fe;color:#3266ad;border:none;border-radius:7px;padding:4px 9px;font-size:11px;cursor:pointer;white-space:nowrap">復元</button>
       <button onclick="deleteAiBackup(${idx})" style="background:none;border:none;color:var(--text-sub);font-size:14px;cursor:pointer;padding:2px 4px">✕</button>
     </div>`;
   }).join('');
@@ -6014,6 +6089,397 @@ function buildFullContext() {
 // ── 量の一括調整（scale_entries）: 「合計を〇gにして」「全部〇倍に」をアプリ側で計算する ──
 // AIに記録を1件ずつ書き直させる（replace）と出力が長くなり、応答の制限時間内に終わらない。AIは条件と目標だけを渡し、配分と栄養値の再計算はここで行う
 // 目標の合計に丸め後もぴったり合うよう、最大剰余法で配分する（整数gなら整数のまま、そうでなければ0.1刻み、単位つきは0.5刻み）
+// ── 記録の操作の共通処理（画面とAIの両方から使う）──
+const ENTRY_NUTRIENT_KEYS = ['cal', 'p', 'f', 'c', ...MICRO_KEYS];
+const ENTRY_OP_MAX = 200;
+
+// 記録を別の日・食事区分へコピーする（同名の記録があっても合算せず、そのまま追加する）
+function cloneEntries(srcs, toDate, toMeal) {
+  return srcs.map(src => {
+    const e = { ...JSON.parse(JSON.stringify(src)), id: Date.now() + Math.random(), date: toDate, meal: toMeal || src.meal };
+    entries.push(e);
+    return e;
+  });
+}
+
+// AIコマンドの対象（ids / names / name / meal / date / dates / from〜to）から記録を選ぶ。指定が不正なら { error }
+function aiSelectEntries(sel) {
+  const ids = [].concat(sel.ids ?? sel.id ?? []).map(Number);
+  const names = [].concat(sel.names ?? sel.name ?? []).map(normFoodName).filter(Boolean);
+  const meal = sel.meal ? String(sel.meal) : null;
+  if (meal && !MEALS_ORDER.includes(meal)) return { error: `食事の区分が不正です: ${meal}` };
+  const rawDates = [].concat(sel.dates ?? sel.date ?? []);
+  const ranged = !!(sel.from || sel.to);
+  if (!ids.length && !names.length && !meal && !rawDates.length && !ranged) return { error: '対象の記録（ids・name・meal・date など）が指定されていません' };
+  let inRange = null;
+  if (ranged) {
+    const from = aiIsoDate(sel.from) || aiIsoDate(sel.to), to = aiIsoDate(sel.to) || from;
+    if ((sel.from && !aiIsoDate(sel.from)) || (sel.to && !aiIsoDate(sel.to)) || from > to) return { error: '日付の範囲（from・to）が不正です' };
+    inRange = d => d >= from && d <= to;
+  } else if (rawDates.length || !ids.length) {   // id指定が無く日付も省略 → 表示中の日
+    const ds = (rawDates.length ? rawDates : [currentDate]).map(aiIsoDate);
+    if (ds.some(d => !d)) return { error: '日付が不正です' };
+    inRange = d => ds.includes(d);
+  }
+  const list = entries.filter(e => (!ids.length || ids.some(i => Math.abs(e.id - i) < 1e-6))
+    && (!inRange || inRange(e.date)) && (!meal || e.meal === meal)
+    && (!names.length || names.some(n => normFoodName(e.name).includes(n))));
+  if (!list.length) return { error: '該当する記録がありませんでした' };
+  if (list.length > ENTRY_OP_MAX) return { error: `対象が${list.length}件あります（上限${ENTRY_OP_MAX}件）。条件を絞ってください` };
+  return { list };
+}
+
+const shortDate = d => dateLabel(d).replace(/\(.\)$/, '');
+function entryNames(list) {
+  const n = [...new Set(list.map(e => e.name))];
+  return n.slice(0, 4).join('、') + (n.length > 4 ? ` ほか${n.length - 4}品` : '');
+}
+
+// edit_entry: 記録の量・日付・食事区分・時刻・名前・栄養値を直す。全部の指定を検証してから適用する
+function aiEditEntry(cmd, log) {
+  const fail = m => { log.push(`⚠️ 記録の修正: ${m}`); return false; };
+  const sel = aiSelectEntries(cmd);
+  if (sel.error) return fail(sel.error);
+  const list = sel.list, u = (cmd.updates && typeof cmd.updates === 'object') ? cmd.updates : {};
+  const has = k => u[k] !== undefined && u[k] !== null && u[k] !== '';
+  const set = {};
+  if (has('date')) { if (!aiIsoDate(u.date)) return fail(`移動先の日付が不正です: ${u.date}`); set.date = aiIsoDate(u.date); }
+  if (has('meal')) { if (!MEALS_ORDER.includes(u.meal)) return fail(`移動先の食事の区分が不正です: ${u.meal}`); set.meal = u.meal; }
+  if (has('time')) { if (!/^([01]?\d|2[0-3]):[0-5]\d$/.test(String(u.time))) return fail(`時刻が不正です: ${u.time}`); set.time = String(u.time).padStart(5, '0'); }
+  if (has('name')) { if (list.length > 1) return fail(`名前の変更は1件ずつです（対象${list.length}件。idsで指定してください）`); set.name = String(u.name).trim(); if (!set.name) return fail('名前が空です'); }
+  let amount = null;
+  if (has('amount')) { amount = Number(u.amount); if (!(amount > 0 && amount <= 100000)) return fail(`量が不正です: ${u.amount}`); }
+  const nutr = {};
+  for (const k of ENTRY_NUTRIENT_KEYS) if (has(k)) { const v = Number(u[k]); if (!(v >= 0 && v < 1e6)) return fail(`${k} の値が不正です: ${u[k]}`); nutr[k] = v; }
+  if (Object.keys(nutr).length) {
+    if (list.length > 1) return fail(`栄養値の直接指定は1件ずつです（対象${list.length}件。idsで指定してください）`);
+    if (Array.isArray(list[0].ingredients) && list[0].ingredients.length) return fail(`「${list[0].name}」は材料の内訳を持つ記録のため、栄養値は直接変更できません（量の変更はできます）`);
+  }
+  if (!Object.keys(set).length && amount === null && !Object.keys(nutr).length) return fail('変更内容（updates）がありません');
+
+  const lines = [];
+  let count = 0;
+  list.forEach(e => {
+    const before = JSON.stringify(e), old = { ...e };
+    if (amount !== null) scaleEntryFromSnap(e, JSON.parse(before), amount);   // 栄養値も量に合わせて比例配分
+    Object.assign(e, set);
+    Object.keys(nutr).forEach(k => { e[k] = k in { cal: 1, p: 1, f: 1, c: 1 } ? r1(nutr[k]) : microRound(k, nutr[k]); });
+    if ('fiber' in nutr || 'fibS' in nutr || 'fibI' in nutr) reconcileFiberSplit(e);
+    if (JSON.stringify(e) === before) return;
+    count++;
+    const ch = [];
+    if (e.name !== old.name) ch.push(`名前→${e.name}`);
+    if (e.amount !== old.amount) ch.push(`${qtyLabel(old, old.amount)}→${qtyLabel(e, e.amount)}`);
+    if (e.date !== old.date || e.meal !== old.meal) ch.push(`${shortDate(old.date)} ${old.meal}→${shortDate(e.date)} ${e.meal}`);
+    if (e.time !== old.time) ch.push(`時刻${e.time}`);
+    Object.keys(nutr).forEach(k => ch.push(`${k} ${old[k] || 0}→${e[k]}`));
+    lines.push(`${old.name}（${ch.join('、')}）`);
+  });
+  if (!count) { log.push('ℹ️ すでに指定どおりの内容です。変更はありません'); return false; }
+  log.push(`✏️ 記録を${count}件修正: ${lines.slice(0, 6).join(' / ')}${lines.length > 6 ? ` ほか${lines.length - 6}件` : ''}`);
+  return true;
+}
+
+// copy_entries: 記録を別の日・食事区分へコピーする
+function aiCopyEntries(cmd, log) {
+  const fail = m => { log.push(`⚠️ 記録のコピー: ${m}`); return false; };
+  const src = { ids: cmd.ids ?? cmd.id, names: cmd.names ?? cmd.name, meal: cmd.meal, date: cmd.from_date };
+  if (src.ids == null && !src.date) return fail('コピー元（from_date または ids）が指定されていません');
+  const sel = aiSelectEntries(src);
+  if (sel.error) return fail(`コピー元: ${sel.error}`);
+  const dests = [...new Set([].concat(cmd.to_dates ?? cmd.to_date ?? currentDate).map(aiIsoDate))];
+  if (!dests.length || dests.some(d => !d)) return fail('コピー先の日付が不正です');
+  if (cmd.to_meal && !MEALS_ORDER.includes(cmd.to_meal)) return fail(`コピー先の食事の区分が不正です: ${cmd.to_meal}`);
+  if (sel.list.length * dests.length > ENTRY_OP_MAX) return fail(`一度にコピーできるのは${ENTRY_OP_MAX}件までです`);
+  dests.forEach(d => {
+    const dup = sel.list.filter(s => findDuplicateEntry(d, cmd.to_meal || s.meal, s.name));
+    cloneEntries(sel.list, d, cmd.to_meal);
+    log.push(`📋 ${shortDate(d)}${cmd.to_meal ? ' ' + cmd.to_meal : ''}に${sel.list.length}件コピー: ${entryNames(sel.list)}${dup.length ? `（同じ食事にすでにあった品: ${entryNames(dup)}）` : ''}`);
+  });
+  return true;
+}
+
+// 複合食品の材料1件を作る。栄養値の指定が無ければ食品DBの同名の値を使う。作れなければ { error }
+function aiMakeIngredient(x, fallbackAmount) {
+  const name = String(x?.name || '').trim();
+  if (!name) return { error: '材料名がありません' };
+  const amount = x.amount != null && x.amount !== '' ? Number(x.amount) : fallbackAmount;
+  if (amount != null && !(amount > 0 && amount <= 100000)) return { error: `「${name}」の量が不正です` };
+  let src = x;
+  if (['cal', 'p', 'f', 'c'].every(k => x[k] == null || x[k] === '')) {
+    const hit = getAllFoods().find(f => normFoodName(f.name) === normFoodName(name));
+    if (!hit) return { error: `「${name}」は食品DBに無く、栄養値の指定もありません` };
+    src = hit;
+  }
+  const per = Number(src.per) > 0 ? Number(src.per) : 100;
+  const nums = Object.fromEntries(['cal', 'p', 'f', 'c'].map(k => [k, Math.max(0, parseFloat(src[k]) || 0)]));
+  return { name, amount: amount ?? (Number(src.serving) || per), per, ...unitFields(src), ...nums, ...pickMicros(src), ...aiFiberSplit({ ...src, name }) };
+}
+
+// edit_combo_food: 材料の追加・削除・差し替え・量の変更と、名前・カテゴリの変更。全部の指定を検証してから適用する
+function aiEditComboFood(cmd, log) {
+  const fail = m => { log.push(`⚠️ 複合食品の修正: ${m}`); return false; };
+  const food = comboFoods.find(f => normFoodName(f.name) === normFoodName(cmd.name));
+  if (!food) return fail(`「${cmd.name || ''}」が複合食品に見つかりません`);
+  const ops = Array.isArray(cmd.ops) ? cmd.ops : [];
+  let ings = (food.ingredients || []).map(i => ({ ...i }));
+  if (ops.length && !ings.length) return fail(`「${food.name}」には材料の内訳がありません`);
+  const find = q => {
+    const k = normFoodName(q);
+    if (!k) return { error: '対象の材料名がありません' };
+    let m = ings.map((i, n) => n).filter(n => normFoodName(ings[n].name) === k);
+    if (!m.length) m = ings.map((i, n) => n).filter(n => normFoodName(ings[n].name).includes(k));
+    if (m.length !== 1) return { error: m.length ? `「${q}」に当たる材料が複数あります（${m.map(n => ings[n].name).join('、')}）` : `材料「${q}」がありません（材料: ${ings.map(i => i.name).join('、')}）` };
+    return { at: m[0] };
+  };
+  const done = [];
+  for (const o of ops) {
+    if (o.op === 'add') {
+      const ing = aiMakeIngredient(o.ingredient);
+      if (ing.error) return fail(ing.error);
+      ings.push(ing); done.push(`＋${ing.name} ${qtyLabel(ing, ing.amount)}`);
+      continue;
+    }
+    const hit = find(o.op === 'replace' ? o.ingredient : (o.ingredient?.name ?? o.ingredient));
+    if (hit.error) return fail(hit.error);
+    const old = ings[hit.at];
+    if (o.op === 'remove') { ings.splice(hit.at, 1); done.push(`−${old.name}`); }
+    else if (o.op === 'set_amount') {
+      const amount = Number(o.amount);
+      if (!(amount > 0 && amount <= 100000)) return fail(`「${old.name}」の量が不正です`);
+      ings[hit.at] = { ...old, amount }; done.push(`${old.name} ${qtyLabel(old, old.amount)}→${qtyLabel(old, amount)}`);
+    } else if (o.op === 'replace') {
+      const ing = aiMakeIngredient(o.with, old.amount);
+      if (ing.error) return fail(ing.error);
+      if (unitOf(ing) !== unitOf(old) && o.with.amount == null) return fail(`「${old.name}」と「${ing.name}」は単位が違うため、量（amount）を指定してください`);
+      ings[hit.at] = ing; done.push(`${old.name}→${ing.name} ${qtyLabel(ing, ing.amount)}`);
+    } else return fail(`不明な操作です: ${o.op}`);
+  }
+  if (ops.length && !ings.length) return fail('材料がすべて無くなるため中止しました（食品ごと消すなら delete_combo_food）');
+  const newName = String(cmd.new_name || '').trim();
+  if (newName && normFoodName(newName) !== normFoodName(food.name) && [...customFoods, ...comboFoods].some(f => normFoodName(f.name) === normFoodName(newName))) return fail(`「${newName}」は別の食品で使われています`);
+  const hasCat = typeof cmd.category === 'string';
+  if (!ops.length && !newName && !hasCat) return fail('変更内容がありません');
+  const oldName = food.name, oldCal = food.cal;
+  if (ops.length) { food.ingredients = ings; recomputeComboFromIngredients(food); delete food.fibEst; delete food.fa; delete food.aa; }
+  if (newName && newName !== food.name) { food.name = newName; delete food.yomi; done.push(`名前→${newName}`); }
+  const yomi = sanitizeYomi(cmd.yomi); if (yomi) food.yomi = yomi;
+  if (hasCat) { const c = sanitizeCategory(cmd.category); if (c) food.category = c; else delete food.category; done.push(`カテゴリ→${c || 'なし'}`); }
+  saveCustom(); renderComboFoodList();
+  log.push(`📦 複合食品「${oldName}」を修正: ${done.join('、')}${ops.length ? `（${oldCal}→${food.cal}kcal。記録済みの食事は変わりません）` : ''}`);
+  return true;
+}
+
+// duplicate_food: カスタム・複合・内蔵の食品を複製する（内蔵の複製はカスタム食品になる）
+function aiDuplicateFood(cmd, log) {
+  const fail = m => { log.push(`⚠️ 食品の複製: ${m}`); return false; };
+  const k = normFoodName(cmd.name), same = f => normFoodName(f.name) === k;
+  if (!k) return fail('元の食品名がありません');
+  const combo = comboFoods.find(same), src = customFoods.find(same) || combo || LOCAL_DB.find(same);
+  if (!src) return fail(`「${cmd.name}」が見つかりません（search_food_db で正確な名前を確認してください）`);
+  const isCombo = src === combo;
+  const newName = String(cmd.new_name || '').trim() || uniqueFoodName(src.name);
+  if ([...customFoods, ...comboFoods].some(f => normFoodName(f.name) === normFoodName(newName))) return fail(`「${newName}」はすでに使われています`);
+  const copy = JSON.parse(JSON.stringify(src));
+  Object.keys(copy).forEach(key => { if (key.startsWith('_')) delete copy[key]; });
+  delete copy.yomi;
+  Object.assign(copy, { id: Date.now() + Math.random(), name: newName }, isCombo ? { _src: 'combo' } : {});
+  const yomi = sanitizeYomi(cmd.yomi); if (yomi) copy.yomi = yomi;
+  (isCombo ? comboFoods : customFoods).push(copy);
+  saveCustom(); renderCustomFoodList(); renderComboFoodList();
+  log.push(`📄 「${src.name}」を複製して${isCombo ? '複合食品' : 'カスタム食品'}「${newName}」を作成`);
+  return true;
+}
+
+// set_food_category: カスタム・複合食品のカテゴリをまとめて変える（内蔵DBは対象外）
+function aiSetFoodCategory(cmd, log) {
+  const fail = m => { log.push(`⚠️ カテゴリ変更: ${m}`); return false; };
+  if (typeof cmd.category !== 'string') return fail('新しいカテゴリ（category）がありません（外すときは空文字）');
+  const cat = sanitizeCategory(cmd.category), from = sanitizeCategory(cmd.from_category);
+  const names = [].concat(cmd.names ?? []).map(normFoodName).filter(Boolean);
+  if (!names.length && !from) return fail('対象（names または from_category）がありません');
+  const all = [...customFoods, ...comboFoods];
+  const missing = [].concat(cmd.names ?? []).filter(n => !all.some(f => normFoodName(f.name) === normFoodName(n)));
+  const list = all.filter(f => (!names.length || names.includes(normFoodName(f.name))) && (!from || f.category === from) && (f.category || '') !== cat);
+  if (missing.length) log.push(`⚠️ カテゴリ変更: カスタム・複合食品に無いため対象外: ${missing.join('、')}`);
+  if (!list.length) { log.push('ℹ️ カテゴリを変える食品はありませんでした'); return false; }
+  list.forEach(f => { if (cat) f.category = cat; else delete f.category; });
+  saveCustom(); renderCustomFoodList(); renderComboFoodList();
+  log.push(`🏷️ ${list.length}品のカテゴリを「${cat || 'なし'}」に変更: ${entryNames(list)}`);
+  return true;
+}
+
+const BODY_PROFILE_KEYS = ['weight', 'weightLog', 'goalMode', 'customGoal'];
+function bodyState() {
+  return { dailyActivity, moodLog, profile: Object.fromEntries(BODY_PROFILE_KEYS.map(k => [k, profile[k] ?? null])) };
+}
+function restoreBodyState(b) {
+  dailyActivity = JSON.parse(JSON.stringify(b.dailyActivity));
+  moodLog = JSON.parse(JSON.stringify(b.moodLog));
+  BODY_PROFILE_KEYS.forEach(k => { if (b.profile[k] == null) delete profile[k]; else profile[k] = JSON.parse(JSON.stringify(b.profile[k])); });
+  saveDailyActivity(); saveMood(); saveBodyProfile();
+}
+// 体重・目標を変えたら設定画面の入力欄も合わせる（saveProfile などが欄の値で書き戻すため）
+function saveBodyProfile() {
+  const w = document.getElementById('pWeight'); if (w && profile.weight) w.value = profile.weight;
+  lsSetLogged('pfcProfile', JSON.stringify(profile));
+  queueCloudSave();
+  initGoalUI(); renderBmrPreview();
+}
+
+// log_body: 歩数・体重の記録
+function aiLogBody(cmd, log) {
+  const fail = m => { log.push(`⚠️ 体の記録: ${m}`); return false; };
+  const date = cmd.date ? aiIsoDate(cmd.date) : currentDate;
+  if (!date) return fail('日付が不正です');
+  const has = k => cmd[k] !== undefined && cmd[k] !== null && cmd[k] !== '';
+  const steps = has('steps') ? Number(cmd.steps) : null, weight = has('weight') ? Number(cmd.weight) : null;
+  if (steps === null && weight === null) return fail('steps か weight を指定してください');
+  if (steps !== null && !(steps >= 0 && steps <= 200000)) return fail(`歩数が不正です: ${cmd.steps}`);
+  if (weight !== null && !(weight >= 20 && weight <= 300)) return fail(`体重が不正です: ${cmd.weight}`);
+  const done = [];
+  if (steps !== null) { dailyActivity[date] = { ...(dailyActivity[date] || {}), steps: Math.round(steps) }; saveDailyActivity(); done.push(`歩数 ${Math.round(steps)}歩`); }
+  if (weight !== null) {
+    recordWeightLogEntry(date, weight);
+    const latest = weightLogSorted().slice(-1)[0];
+    if (latest && latest.date === date) profile.weight = weight;   // 一番新しい実測だけを現在の体重にする
+    saveBodyProfile(); done.push(`体重 ${weight}kg`);
+  }
+  log.push(`📏 ${shortDate(date)}を記録: ${done.join('、')}`);
+  return true;
+}
+
+// log_mood: 調子の記録（朝 am / 夜 pm）。指定した項目だけを上書きする
+function aiLogMood(cmd, log) {
+  const fail = m => { log.push(`⚠️ 調子の記録: ${m}`); return false; };
+  const M = typeof MoodModel !== 'undefined' ? MoodModel : null;
+  if (!M) return fail('調子の記録が使えません');
+  const date = cmd.date ? aiIsoDate(cmd.date) : currentDate;
+  if (!date) return fail('日付が不正です');
+  const slot = cmd.slot;
+  if (slot !== 'am' && slot !== 'pm') return fail('slot は "am"（朝）か "pm"（夜）で指定してください');
+  const items = slot === 'am' ? M.ITEMS_AM : M.ITEMS_PM;
+  const values = (cmd.values && typeof cmd.values === 'object') ? cmd.values : {};
+  const set = {}, done = [];
+  for (const [k, raw] of Object.entries(values)) {
+    const v = Number(raw), it = items.find(i => i.key === k);
+    if (slot === 'am' && k === 'stool') { if (!M.STOOL.some(x => x.v === v)) return fail(`便の状態は0〜7です: ${raw}`); set[k] = v; done.push(`便 ${v}`); continue; }
+    if (!it) return fail(`${slot === 'am' ? '朝' : '夜'}の項目にありません: ${k}`);
+    if (![1, 2, 3, 4, 5].includes(v)) return fail(`${it.label}は1〜5です: ${raw}`);
+    set[k] = v; done.push(`${it.label} ${v}`);
+  }
+  const lists = {};
+  for (const [field, defs] of [['tags', M.SYMPTOM_TAGS], ['ctx', M.CONTEXT_TAGS]]) {
+    const arr = [].concat(cmd[field] ?? []);
+    if (!arr.length) continue;
+    if (slot !== 'pm') return fail('症状・状況は夜（pm）の記録に付けます');
+    const found = arr.map(x => defs.find(d => d.key === x || d.label === x));
+    if (found.some(d => !d)) return fail(`不明な症状・状況があります: ${arr.join('、')}`);
+    lists[field] = found.map(d => d.key); done.push(...found.map(d => d.label));
+  }
+  const memo = typeof cmd.memo === 'string' ? cmd.memo.trim().slice(0, 500) : '';
+  if (memo && slot !== 'pm') return fail('メモは夜（pm）の記録に付けます');
+  if (memo) done.push('メモ');
+  if (!done.length) return fail('記録する内容がありません');
+  const day = moodLog[date] || (moodLog[date] = {}), rec = day[slot] || (day[slot] = {});
+  Object.assign(rec, set);
+  Object.entries(lists).forEach(([f, keys]) => { rec[f] = [...new Set([...(rec[f] || []), ...keys])]; });
+  if (memo) rec.memo = memo;
+  saveMood();
+  log.push(`🙂 ${shortDate(date)}の${slot === 'am' ? '朝' : '夜'}の調子を記録: ${done.join('、')}`);
+  return true;
+}
+
+// set_goal: 1日の目標（プリセットの切り替え、または数値の指定）
+const GOAL_RANGE = { cal: [1000, 10000], p: [0, 500], f: [0, 400], c: [0, 1500] };
+function aiSetGoal(cmd, log) {
+  const fail = m => { log.push(`⚠️ 目標の変更: ${m}`); return false; };
+  const given = {};
+  for (const [k, [lo, hi]] of Object.entries(GOAL_RANGE)) {
+    if (cmd[k] === undefined || cmd[k] === null || cmd[k] === '') continue;
+    const v = Number(cmd[k]);
+    if (!(v >= lo && v <= hi)) return fail(`${k} は ${lo}〜${hi} の範囲で指定してください: ${cmd[k]}`);
+    given[k] = r1(v);
+  }
+  const before = goals();
+  if (Object.keys(given).length) {   // 指定の無い項目は現在の目標のまま
+    profile.customGoal = { ...before, ...given };
+    profile.goalMode = 'custom';
+  } else if (['normal', 'recomp'].includes(cmd.mode)) profile.goalMode = cmd.mode;
+  else return fail('cal・p・f・c の数値か、mode（normal / recomp）を指定してください');
+  saveBodyProfile();
+  const g = goals();
+  log.push(`🎯 目標を変更: ${before.cal}kcal P${before.p} F${before.f} C${before.c} → ${g.cal}kcal P${g.p} F${g.f} C${g.c}`);
+  return true;
+}
+
+// ── 記録タブの複数選択 ──
+let _selectMode = false, _selected = new Set();
+function toggleSelectMode(on) {
+  _selectMode = on ?? !_selectMode;
+  _selected = new Set();
+  if (_selectMode) { editingId = null; _amtOpen = null; activeAddMeal = null; }
+  renderRecord();
+}
+function selectedEntries() { return getDayEntries(currentDate).filter(e => _selected.has(e.id)); }
+function toggleSelected(id) { if (_selected.has(id)) _selected.delete(id); else _selected.add(id); renderSelectionUI(); }
+function selectAllEntries() {
+  const all = getDayEntries(currentDate);
+  _selected = _selected.size === all.length ? new Set() : new Set(all.map(e => e.id));
+  renderSelectionUI();
+}
+function renderSelectionUI() {
+  const btn = document.getElementById('selectModeBtn'), bar = document.getElementById('selectBar');
+  if (!btn || !bar) return;
+  const list = getDayEntries(currentDate);
+  _selected = new Set(selectedEntries().map(e => e.id));   // 日を移った・消えた記録は選択から外す
+  btn.textContent = _selectMode ? '選択を終了' : '☑ 複数選択';
+  btn.style.display = list.length || _selectMode ? '' : 'none';
+  bar.style.display = _selectMode ? '' : 'none';
+  document.querySelectorAll('#mealBlocks .log-item[data-eid]').forEach(row => {
+    const on = _selected.has(Number(row.dataset.eid));
+    row.classList.toggle('selectable', _selectMode);
+    row.classList.toggle('selected', _selectMode && on);
+    if (_selectMode) row.setAttribute('aria-selected', String(on)); else row.removeAttribute('aria-selected');
+  });
+  if (!_selectMode) return;
+  const sel = selectedEntries();
+  document.getElementById('selectCount').textContent = `${sel.length}件選択中${sel.length ? `（${ri(sumEntries(sel).cal)} kcal）` : ''}`;
+  bar.querySelectorAll('[data-needs-selection]').forEach(b => { b.disabled = !sel.length; });
+  const d = document.getElementById('selectDate'); if (!d.value) d.value = currentDate;
+}
+function bindSelection() {
+  const root = document.getElementById('mealBlocks'); if (!root) return;
+  root.addEventListener('click', ev => {   // 選択中は、記録の行のどこを押しても選択の切り替えにする
+    const row = _selectMode && ev.target.closest('.log-item[data-eid]');
+    if (!row) return;
+    ev.stopPropagation(); ev.preventDefault();
+    toggleSelected(Number(row.dataset.eid));
+  }, true);
+}
+function applySelection(action) {
+  const list = selectedEntries();
+  if (!list.length) return;
+  if (action === 'delete') { if (clearEntries(list, '選択')) toggleSelectMode(false); return; }
+  const date = document.getElementById('selectDate').value || currentDate, meal = document.getElementById('selectMeal').value;
+  const where = `${shortDate(date)}${meal ? ' ' + meal : ''}`;
+  if (action === 'copy') {
+    const added = cloneEntries(list, date, meal);
+    save(); toggleSelectMode(false); renderCalendar();
+    offerCopyUndo(`${where}に${added.length}件コピーしました`, { entries: added });
+    return;
+  }
+  const moving = list.filter(e => e.date !== date || (meal && e.meal !== meal));
+  if (!moving.length) { showToast('移動先の日付か食事の区分を変えてください'); return; }
+  const before = moving.map(e => ({ id: e.id, date: e.date, meal: e.meal }));
+  moving.forEach(e => { e.date = date; if (meal) e.meal = meal; });
+  save(); toggleSelectMode(false); renderCalendar();
+  showUndoToast(`${where}に${moving.length}件移動しました`, () => {
+    before.forEach(b => { const e = entries.find(x => x.id === b.id); if (e) { e.date = b.date; e.meal = b.meal; } });
+    save(); renderRecord(); renderCalendar();
+  }, 8000);
+}
+
 function aiDistributeAmounts(amounts, target, step) {
   const total = amounts.reduce((a, b) => a + b, 0);
   const exact = amounts.map(a => a * target / total / step), base = exact.map(Math.floor);
@@ -6609,6 +7075,14 @@ function executeAiCommands(commands, backupLabel) {
     }
     // ── 量の一括調整 ──
     else if (cmd.type === 'scale_entries') { if (aiScaleEntries(cmd, log)) changed = true; }
+    else if (cmd.type === 'edit_entry') { if (aiEditEntry(cmd, log)) changed = true; }
+    else if (cmd.type === 'copy_entries') { if (aiCopyEntries(cmd, log)) changed = true; }
+    else if (cmd.type === 'edit_combo_food') { if (aiEditComboFood(cmd, log)) changed = true; }
+    else if (cmd.type === 'duplicate_food') { if (aiDuplicateFood(cmd, log)) changed = true; }
+    else if (cmd.type === 'set_food_category') { if (aiSetFoodCategory(cmd, log)) changed = true; }
+    else if (cmd.type === 'log_body') { if (aiLogBody(cmd, log)) { changed = true; renderRecord(); } }
+    else if (cmd.type === 'log_mood') { if (aiLogMood(cmd, log)) { changed = true; renderMoodCard(); } }
+    else if (cmd.type === 'set_goal') { if (aiSetGoal(cmd, log)) { changed = true; renderRecord(); } }
     // ── 筋トレ記録: 追加 ──
     else if (cmd.type === 'add_strength') {
       const dates = Array.isArray(cmd.dates) && cmd.dates.length ? cmd.dates : [cmd.date || currentDate];
@@ -6953,9 +7427,31 @@ function searchFoodDbForAi(query) {
     const src = srcLabel[f._src] || f._src || '';
     const extras = [];
     MICRO_KEYS.forEach(k => { if (f[k] && MICRO_GOALS[k]) extras.push(`${MICRO_GOALS[k].label}${f[k]}${MICRO_GOALS[k].unit}`); });
-    return `${f.name}（${src}・${f.per}${unitOf(f)}あたり ${f.cal}kcal P${f.p} F${f.f} C${f.c}${extras.length ? ' ' + extras.join(' ') : ''}${f.serving ? `・1食分${f.serving}${unitOf(f)}` : ''}）`;
+    return `${f.name}（${src}・${f.per}${unitOf(f)}あたり ${f.cal}kcal P${f.p} F${f.f} C${f.c}${extras.length ? ' ' + extras.join(' ') : ''}${f.serving ? `・1食分${f.serving}${unitOf(f)}` : ''}）${f._src === 'combo' && f.ingredients?.length ? `［材料: ${f.ingredients.map(i => `${i.name} ${qtyLabel(i, i.amount)}`).join('、')}］` : ''}`;
   }).join('\n');
 }
+// AIのsearch_log関数: 全期間の食事記録を条件で検索する（コンテキストに載るのは直近分だけのため）
+const LOG_SEARCH_MAX = 40;
+function searchLogForAi(args) {
+  const a = args || {};
+  if (!a.query && !a.from && !a.to && !a.meal) return '検索条件（query・from・to・meal のいずれか）を指定してください';
+  if ((a.from && !aiIsoDate(a.from)) || (a.to && !aiIsoDate(a.to))) return '日付は YYYY-MM-DD で指定してください';
+  if (a.meal && !MEALS_ORDER.includes(a.meal)) return `食事の区分が不正です: ${a.meal}`;
+  const from = a.from ? aiIsoDate(a.from) : '', to = a.to ? aiIsoDate(a.to) : '';
+  const words = String(a.query || '').split(/\s+/).map(normalize).filter(Boolean);
+  if (a.query && !words.length) return '検索キーワードが空です';
+  const hits = entries.filter(e => (!from || e.date >= from) && (!to || e.date <= to) && (!a.meal || e.meal === a.meal)
+    && words.every(w => normalize(e.name).includes(w)))
+    .sort((x, y) => String(y.date).localeCompare(String(x.date)) || String(y.time || '').localeCompare(String(x.time || '')));
+  if (!hits.length) return '条件に一致する記録はありませんでした';
+  const sum = k => r1(hits.reduce((t, e) => t + (e[k] || 0), 0));
+  const units = [...new Set(hits.map(e => unitOf(e)))];
+  const head = `一致 ${hits.length}件・${new Set(hits.map(e => e.date)).size}日分（${hits[hits.length - 1].date}〜${hits[0].date}）。合計 ${sum('cal')}kcal P${sum('p')} F${sum('f')} C${sum('c')}`
+    + (units.length === 1 ? `・量の合計${sum('amount')}${units[0]}` : '')
+    + (hits.length > LOG_SEARCH_MAX ? `。以下は新しい順の${LOG_SEARCH_MAX}件（古い分は from・to で絞って検索）` : '');
+  return head + '\n' + hits.slice(0, LOG_SEARCH_MAX).map(e => `id:${e.id} ${e.date} ${e.meal} ${e.name} ${qtyLabel(e, e.amount)} ${e.cal}kcal P${e.p} F${e.f} C${e.c}`).join('\n');
+}
+
 // AI応答テキストから操作コマンドのJSONを取り出す（Geminiは```json以外の形式でも返すことがある）
 function parseAiResponse(rawText) {
   let parsed      = null;
@@ -7007,7 +7503,10 @@ function parseAiResponse(rawText) {
 }
 // AIが返答の末尾のJSONで出す「操作コマンド」の種別（関数呼び出し(function call)ではない）
 const AI_COMMAND_TYPES = ['add','add_combo_food','add_custom_food','add_exercise','add_quick_seasoning','add_strength','combo_food_from_log','delete_by_date_meal','delete_by_id',
-  'delete_combo_food','delete_custom_food','delete_exercise','delete_quick_seasoning','delete_strength','edit_custom_food','edit_exercise','edit_foods','edit_strength','register_combo_from_log','register_logged_food','replace','scale_entries'];
+  'delete_combo_food','delete_custom_food','delete_exercise','delete_quick_seasoning','delete_strength','edit_custom_food','edit_exercise','edit_foods','edit_strength','register_combo_from_log','register_logged_food','replace','scale_entries',
+  'edit_entry','copy_entries',
+  'edit_combo_food','duplicate_food','set_food_category',
+  'log_body','log_mood','set_goal'];
 // AIが「未対応」「できない」「システムエラー」などを理由に実行を断っているか（実際には対応済みの操作でこう言われることがある）
 function claimsCannot(text) {
   return /未対応|対応していません|対応しておりません|サポートしていません|サポートされていません|利用できません|使用できません|使えません|システムエラー|エラーが発生|失敗しました|登録できません|実行できません|(削除|更新|追加|記録|保存|置き換え|変更|修正|反映)(することが)?できません/.test(String(text || ''));
@@ -7025,7 +7524,7 @@ function claimsActionDone(text) {
 }
 // データ全体の簡易シグネチャ（AI操作の前後で比較し、実際に何か変わったかを判定する）
 function aiStateSig() {
-  try { return JSON.stringify([entries, customFoods, comboFoods, quickSeasonings, exercises, strengthLog]); } catch (e) { return String(Math.random()); }
+  try { return JSON.stringify([entries, customFoods, comboFoods, quickSeasonings, exercises, strengthLog, bodyState()]); } catch (e) { return String(Math.random()); }
 }
 // 記録・登録の依頼か（削除・置換・変更の依頼は対象外：そちらは確認の聞き返しが正当な場合がある）
 function looksLikeRegistrationRequest(text) {
@@ -7065,7 +7564,7 @@ function findUnvaluedItems(parsed) {
 // ── AIサーバー呼び出し ──
 // 応答がJSONでない（プラットフォームのHTMLエラーページなど）場合も、状況が分かるエラーにする。
 // 時間切れ(502/504/524/408・サーバーが返す timeout:true・HTML)と判断できたときは、呼び出し側が「軽量モード」で1回だけ再試行する。
-const AI_LITE_NOTE = '\n\n【軽量モード（直前の応答が時間切れになったため）】応答をできるだけ短くしてください。登録系コマンド（add / add_custom_food / add_combo_food）の各食品は、name・per・cal・p・f・c と、ユーザーが数値を示した項目、fiber・salt だけを出力し、他のミクロ栄養素・yomi・fa/aa などは省略してください。message は1〜2文にしてください。';
+const AI_LITE_NOTE = '\n\n【軽量モード（直前の応答が時間切れになったため）】応答をできるだけ短くしてください。登録系コマンド（add / add_custom_food / add_combo_food）の各食品は、name・per・cal・p・f・c と、ユーザーが数値を示した項目、fiber・salt だけを出力し、他のミクロ栄養素・yomi・fa/aa などは省略してください。message は1〜2文にしてください。出力が長くなる依頼（多数の食品・記録）は小分けにして、このレスポンスでは最初の一部（目安: 食品登録は最大2品、記録の追加・変更は最大4件）だけをコマンドにし、残りは JSON の最上位の "continue" に「残りの作業」を具体的に書いてください（アプリが自動で続きを依頼します）。';
 function aiHttpErrorMessage(status, bodyText) {
   if ([502, 503, 504, 524, 408].includes(status) || /timed? ?out|gateway time/i.test(bodyText || '')) {
     return `AIサーバーが時間内に応答しませんでした（HTTP ${status}）。出力が長い依頼は時間切れになりやすいため、品目を分けて（例: 3品ずつ）お試しください。`;
@@ -7089,6 +7588,21 @@ async function aiPost(system, messages, lite, pinModel) {
   }
   return data;
 }
+// ── 長い作業の分割実行 ──
+// 1回の応答（約10秒）に収まらない作業は、AIが最初の一部だけをコマンドにして、JSONの最上位に "continue"（残りの作業）を付ける。
+// アプリは結果を反映したあと、最新のデータで続きを自動で依頼する（最大 AI_AUTO_MAX 回）。データが変わらなかった回・利用者が中断した場合は止める
+const AI_AUTO_MAX = 6;
+let _aiAuto = { round: 0, cancel: false };
+function aiContinueNote(parsed) {
+  if (!parsed) return '';
+  if (typeof parsed.continue === 'string' && parsed.continue.trim()) return (parsed.continue.trim().replace(/^残り(の作業)?\s*[:：]\s*/, '') || parsed.continue.trim()).slice(0, 300);   // 先頭の「残り:」は表示側で付けるので取り除く
+  return parsed.continue === true ? '残りの作業' : '';
+}
+function cancelAiAuto(btn) {
+  _aiAuto.cancel = true;
+  if (btn) { btn.disabled = true; btn.textContent = '中断しました（実行中の1回分は完了します）'; }
+}
+
 // サーバーが混雑(503)・上限(429)から自動復旧したとき（再試行 or 代替モデル）に、後から原因を追えるようログに残す
 let AI_BUSY_RETRY_MS = 2500;   // サーバー側の再試行でも503だったとき、アプリ側でもう一度試すまでの待ち時間
 function noteAiRecovery(data) {
@@ -7113,21 +7627,101 @@ function aiFunctionCallToCommandText(name, args) {
     const meals = ['朝食', '昼食', '夕食', '間食'];
     ok = meals.includes(rest.meal) && Array.isArray(rest.items) && rest.items.length > 0 && rest.items.every(hasName)
       && (name === 'add' || (Array.isArray(rest.dates) ? rest.dates.length > 0 : !!rest.date));   // replace は既存の記録を消すので日付の指定が必須
+  } else if (name === 'edit_entry') {   // 対象と内容の検証は実行側で行う
+    ok = !!rest.updates && typeof rest.updates === 'object';
+  } else if (name === 'edit_combo_food' || name === 'duplicate_food') {
+    ok = hasName(rest);
+  } else if (name === 'set_food_category') {
+    ok = typeof rest.category === 'string';
+  } else if (name === 'log_body' || name === 'log_mood' || name === 'set_goal') {
+    ok = Object.keys(rest).length > 0;
+  } else if (name === 'copy_entries') {
+    ok = rest.from_date != null || rest.ids != null || rest.id != null;
   }
   if (!ok) return null;
   return '```json\n' + JSON.stringify({ commands: [{ type: name, ...rest }], message: typeof message === 'string' ? message : '', ...(backup_label ? { backup_label: String(backup_label) } : {}) }) + '\n```';
 }
-async function sendAiMessage() {
+// ── 音声入力（ブラウザの音声認識）──
+// 認識した文は入力欄に入れるだけで、送信はしない（聞き間違いのまま記録が変わらないように）
+const VOICE_WAIT_MS = 10000;   // これだけ待っても何も返らなければ打ち切る（iPhoneのホーム画面アプリなどで無反応になることがある）
+const VOICE_FALLBACK = 'キーボードのマイクボタンでも音声入力できます。';
+const VOICE_ERRORS = {
+  'not-allowed': 'マイクの使用が許可されていません。ブラウザの設定でマイクを許可してください。',
+  'service-not-allowed': 'この環境では音声認識を使えません。',
+  'audio-capture': 'マイクが見つかりません。',
+  'network': '音声認識の通信に失敗しました。',
+  'no-speech': '声が聞き取れませんでした。',
+  'language-not-supported': 'この端末は日本語の音声認識に対応していません。',
+};
+let _voice = null;   // { rec, timer, base, failed }
+function voiceStatus(msg) { const el = document.getElementById('aiVoiceStatus'); if (el) el.textContent = msg; }
+function voiceButton(on) {
+  const b = document.getElementById('aiMicBtn'); if (!b) return;
+  b.classList.toggle('listening', on); b.setAttribute('aria-pressed', String(on)); b.textContent = on ? '⏹' : '🎤';
+}
+// discard=true: 以後に届く認識結果を捨てる（送信した直後に入力欄へ書き戻さないため）
+function stopVoiceInput(discard) {
+  const v = _voice; if (!v) return;
+  clearTimeout(v.timer);
+  if (!discard) { try { v.rec.stop(); } catch (e) {} return; }   // 認識済みの分は受け取ってから終わる
+  _voice = null; voiceButton(false); voiceStatus('');
+  try { v.rec.abort(); } catch (e) {}
+}
+function toggleVoiceInput() {
+  if (_voice) return stopVoiceInput(false);
+  const input = document.getElementById('aiInput');
+  if (!input || input.disabled) return;
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { voiceStatus(`このブラウザは音声認識に対応していません。${VOICE_FALLBACK}`); input.focus(); return; }
+  let rec;
+  try { rec = new SR(); } catch (e) { voiceStatus(`音声認識を開始できませんでした。${VOICE_FALLBACK}`); return; }
+  rec.lang = 'ja-JP'; rec.interimResults = true; rec.continuous = false;
+  const base = input.value.trim() ? input.value.replace(/\s+$/, '') + '\n' : '';
+  const v = _voice = { rec, base, failed: false, heard: false };
+  const fail = msg => { v.failed = true; voiceStatus(`${msg}${VOICE_FALLBACK}`); };
+  const finish = () => {
+    if (_voice !== v) return;
+    clearTimeout(v.timer); _voice = null; voiceButton(false);
+    if (!v.failed) voiceStatus(v.heard ? '内容を確認して ➤ で送信してください（続けて話すには 🎤）' : '');
+  };
+  const arm = () => { clearTimeout(v.timer); v.timer = setTimeout(() => {
+    if (_voice !== v) return;
+    if (!v.heard) fail('音声認識の応答がありません。');
+    try { rec.abort(); } catch (e) {}
+    finish();
+  }, VOICE_WAIT_MS); };
+  rec.onresult = ev => {
+    if (_voice !== v) return;
+    const text = Array.from(ev.results, r => r[0].transcript).join('');   // 毎回全体を組み直す（二重に追記しない）
+    if (!text) return;
+    v.heard = true; input.value = v.base + text;
+    input.style.height = 'auto'; if (input.scrollHeight > 0) input.style.height = Math.min(input.scrollHeight, 200) + 'px';
+    arm();
+  };
+  rec.onerror = ev => { if (_voice === v && ev.error !== 'aborted') fail(VOICE_ERRORS[ev.error] || `音声認識のエラー（${ev.error}）。`); };
+  rec.onend = finish;
+  try { rec.start(); } catch (e) { _voice = null; voiceStatus(`音声認識を開始できませんでした。${VOICE_FALLBACK}`); return; }
+  voiceButton(true); voiceStatus('聞き取り中… 話し終えると自動で止まります');
+  arm();
+}
+
+async function sendAiMessage(autoArg) {
+  const auto = autoArg && autoArg.__auto ? autoArg : null;   // 自動継続の呼び出し（ボタン/キーのイベントが渡されたときは通常の送信）
   const inp = document.getElementById('aiInput');
   const btn = document.getElementById('aiSendBtn');
-  const text = inp ? inp.value.trim() : '';
+  const text = auto ? auto.text : (inp ? inp.value.trim() : '');
   if (!text) return;
+  stopVoiceInput(true);
 
-  inp.value = ''; inp.style.height = '';
+  if (!auto) { _aiAuto = { round: 0, cancel: false }; inp.value = ''; inp.style.height = ''; }
+  else _aiAuto.round = auto.round;
   inp.disabled = true;
   btn.disabled = true;
 
-  appendAiMessage('user', text);
+  if (auto) {
+    const prog = appendAiMessage('ai', `▶ 続きを自動で実行しています（${auto.round}/${AI_AUTO_MAX}）\n残りの作業: ${auto.remaining}`);
+    if (prog) { const b = document.createElement('button'); b.className = 'btn btn-sm ai-auto-cancel'; b.style.cssText = 'margin-top:8px;white-space:normal'; b.textContent = '⏹ 中断'; b.onclick = () => cancelAiAuto(b); prog.appendChild(b); }
+  } else appendAiMessage('user', text);
   aiHistory.push({ role: 'user', content: text });
 
   const thinking = appendAiThinking();
@@ -7172,7 +7766,7 @@ ${fullCtx}
 
 ━━━━━━━━━━━━━━━━━━━━━━
 【操作コマンド仕様】
-【関数とコマンドの区別（重要）】あなたが関数として呼び出せるのは search_food_db だけです。add / add_custom_food / add_combo_food などは「関数」ではなく、
+【関数とコマンドの区別（重要）】あなたが関数として呼び出せるのは search_food_db と search_log（どちらも読み取り専用）だけです。add / add_custom_food / add_combo_food などは「関数」ではなく、
 返答の末尾に \`\`\`json ブロックで書く【操作コマンド】です。これらを関数として呼び出そうとしてはいけません。
 また「add_custom_food関数は未対応」「関数が用意されていない」などを理由に登録を断ってはいけません（すべて対応済みで、JSONブロックを出力すれば実行されます）。
 操作が必要な場合は必ず末尾に \`\`\`json ブロックを出力してください。
@@ -7446,9 +8040,58 @@ JSONブロックは必ず \`\`\`json で始め \`\`\` で終わること。他�
   "message": "枝豆を合計500g、コーンを合計600gになるよう、各記録に比例配分して調整しました"
 }
 
+21. edit_entry — 記録済みの食事の量・日付・食事区分・時刻・名前・栄養値を直す。量を変えると栄養値はアプリが比例計算する（自分で計算しない）。
+    対象は ids（コンテキストの食事記録の id）か、names/meal/date/dates/from〜to の条件で指定する（条件で指定して日付を省くと表示中の日だけ）。
+    updates には変える項目だけを入れる: amount, date, meal, time, name, cal, p, f, c, fiber, salt など。name と栄養値は対象が1件のときだけ。
+    {"type": "edit_entry", "ids": [1700000000000.123], "updates": {"amount": 150}}
+    {"type": "edit_entry", "date": "${today}", "meal": "朝食", "updates": {"meal": "昼食"}}
+22. copy_entries — 記録済みの食事を別の日・食事区分へコピーする（品目や栄養値を書き直さなくてよい）。
+    コピー元は from_date（必要なら meal・names で絞る）か ids。コピー先は to_date か to_dates（省略=表示中の日）、区分を変えるときは to_meal。
+    {"type": "copy_entries", "from_date": "2026-12-26", "meal": "朝食", "to_date": "${today}"}
+
+23. edit_combo_food — 登録済みの複合食品の材料を変える（削除して作り直さない）。ops は add / remove / set_amount / replace。
+    材料名が食品DBにあれば栄養値は省略できる。名前は new_name、カテゴリは category。材料は search_food_db の結果に出る。
+    {"type": "edit_combo_food", "name": "自家製カレー", "ops": [{"op":"set_amount","ingredient":"豚肉","amount":150}, {"op":"add","ingredient":{"name":"にんじん","amount":50}}, {"op":"remove","ingredient":"バター"}, {"op":"replace","ingredient":"白米","with":{"name":"玄米ごはん"}}]}
+24. duplicate_food — 食品を複製する（内蔵DBの食品はカスタム食品として複製）。一部だけ違う派生品は、複製して続けて edit_custom_food / edit_combo_food。
+    {"type": "duplicate_food", "name": "自家製カレー", "new_name": "自家製カレー（鶏むね）"}
+25. set_food_category — カスタム・複合食品のカテゴリをまとめて変える。names で指定するか、from_category でそのカテゴリ全部（カテゴリ名の変更）。category を "" にすると外す。
+    {"type": "set_food_category", "names": ["プロテインバー","ギリシャヨーグルト"], "category": "間食"}
+
+26. log_body — 歩数と体重を記録する（date省略=表示中の日）。
+    {"type": "log_body", "date": "${today}", "steps": 8500, "weight": 64.2}
+27. log_mood — 調子を記録する。slot は "am"（朝）か "pm"（夜）。values は1〜5（高いほど良い。例: 強いストレス=1）。ユーザーが言った項目だけを入れ、推測で埋めない。
+    朝の項目: sleepQ(睡眠の質) wake(寝起き) body(体の軽さ) mood(気分) appetite(食欲)、stool(便 0=なし, 1〜7=ブリストル)
+    夜の項目: overall(総合) energy(元気) focus(集中) mood(気分) stress(ストレスの少なさ) recovery(回復) gut(お腹) craving(間食欲求の少なさ)
+    夜のみ: tags(頭痛, 肩こり・首こり, 関節・筋肉の痛み, むくみ, 胃もたれ・胸やけ, 動悸・めまい, 便秘気味, 下痢気味, 鼻炎・花粉)、ctx(飲酒, カフェイン多め, 風邪・体調不良, 寝不足, 外食・会食)、memo
+    {"type": "log_mood", "slot": "am", "values": {"sleepQ": 4, "wake": 2}}
+28. set_goal — 1日の目標を変える。ユーザーが目標の変更を頼んだときだけ使う。cal・p・f・c は指定したものだけ変わる。プリセットに戻すなら mode。
+    {"type": "set_goal", "cal": 2200, "p": 120}  {"type": "set_goal", "mode": "normal"}
+
+【音声入力について】
+ユーザーの入力は音声認識の結果のことがある。食品名などの誤変換は文脈と食品DBから読み替える。量や対象が聞き間違いの可能性があり判断できないときは、実行せずに確認する。
+
+【search_log 関数について】
+コンテキストに載る食事記録は直近分だけ。「前に食べた〇〇」「〇月の記録」「いつ食べた？」「これまで何回？」は search_log 関数（query・from・to・meal）で調べる。
+結果の id は edit_entry・copy_entries にそのまま使える。合計や件数は結果の先頭行の値を使い、自分で足し直さない。
+
+【長い作業の分割実行（continue）】
+- 1回の応答の制限時間は約10秒で、出力が長いと時間切れになる。1回の応答でコマンドにする量の目安: 食品の記録（add）は最大8件、食品登録（add_custom_food / add_combo_food）は最大3品、編集・置き換え・筋トレ・運動の記録は最大8件。
+- 目安を超える依頼は、最初の分だけをコマンドにし、JSONの最上位（commands・message と同じ階層）に "continue": "残りの作業の具体的な説明" を付ける。アプリが結果を反映し、最新のデータで続きを自動で依頼する（最大6回）。
+- 残りが無いときは continue を付けない（付けると無駄に再実行される）。1回で終わる依頼には付けない。
+- message には「ここまで〇〇を実行しました。続けて△△を実行します」と書く。continue には、次の回で何をするかを食品名・日付などで具体的に書く。
+- 量の一括調整は scale_entries 1回で済むので continue は不要。
+{
+  "commands": [{"type": "add", "dates": ["${today}"], "meal": "昼食", "items": [ …最初の8件… ]}],
+  "backup_label": "まとめて記録（1/2）",
+  "message": "ここまで8品を記録しました。続けて残りの4品を記録します",
+  "continue": "残り: 納豆、卵、鮭、味噌汁 を同じ日の昼食に記録"
+}
+
 【コマンド選択の判断基準（重要）】
 - 食品の合計量・平均の質問（「この2週間で枝豆を何g食べた？」）は、【食品別の合計】の値をそのまま使う（暗算しない）。内訳を示すときも、記録の値から足し算し直して矛盾が無いか確かめる
 - 「ベンチプレス60kgを8回3セット」「スクワット100kg×5×5」のように重量・回数・セットを言われたら → add_strength（add_exercise ではない）。「ジムで筋トレした」だけで重量・セットが分からない → add_exercise（運動時間）か、重量・セットを聞き返す
+- 「〇〇の量を△gに直して」「朝食じゃなくて昼食だった」「これは昨日の分だった」→ edit_entry（削除して add し直さない。replace も使わない）
+- 「昨日と同じ朝食」「〇日の夕食を今日にも」→ copy_entries（add で品目を書き写さない）。コピー元の記録がコンテキストに無い古い日付でも、from_date を指定すれば実行できる
 - 「走った」「30分歩いた」「ジムで筋トレした」「運動を記録して」→ add_exercise（食事の add ではない）。「〇分を△分に直して」→ edit_exercise、「運動の記録を消して」→ delete_exercise（筋トレの重量×回数のセット記録は add_strength / edit_strength / delete_strength）
 - 「〇〇を食べた」「〇〇を追加して」→ add（食事記録に追加）
 - 「〇〇をクイック登録に追加して」「〇〇をワンタップで登録できるようにして」など、食品DBの何かをボタン化したい依頼 → add_quick_seasoning（対象の食品がコンテキストの食品DBに実在するか不確かならsearch_food_dbで先に確認する）
@@ -7515,6 +8158,7 @@ JSONブロックは必ず \`\`\`json で始め \`\`\` で終わること。他�
 - 登録後は「記録タブの食品検索から追加できます」と案内する
 ━━━━━━━━━━━━━━━━━━━━━━`;
 
+  let nextAuto = null;   // 応答に continue があれば、実行後に自動で続きを依頼する
   try {
     let workingMessages = [...aiHistory]; // ツール呼び出しのやりとり用のローカル作業コピー（aiHistory本体には最終応答だけ残す）
     let rawText = '';
@@ -7553,6 +8197,8 @@ JSONブロックは必ず \`\`\`json で始め \`\`\` で終わること。他�
         let toolResult;
         if (name === 'search_food_db') {
           toolResult = searchFoodDbForAi(args && args.query);
+        } else if (name === 'search_log') {
+          toolResult = searchLogForAi(args);
         } else {
           // 操作コマンド(add_custom_food等)を「関数」として呼んでしまった場合。以前は「未対応の関数です」とだけ返しており、
           // AIがそれを真に受けて「add_custom_food関数は未対応のため登録できません」とユーザーに答えていた
@@ -7568,8 +8214,8 @@ JSONブロックは必ず \`\`\`json で始め \`\`\` で終わること。他�
             ? `「${name}」は関数ではなく【操作コマンド】です。関数としては呼び出せませんが、アプリは「${name}」に対応済みです。` +
               `最終返答の末尾に \`\`\`json ブロックで {"commands":[{"type":"${name}", ...}], "message":"..."} の形で出力すれば実行されます。` +
               `ユーザーに「未対応」「できない」と伝えてはいけません。今すぐコマンドとして出力してください。`
-            : `「${name}」という関数はありません。使える関数は search_food_db のみです。記録・登録などの操作は、最終返答の末尾に \`\`\`json ブロックのコマンドとして出力してください。`;
-          logError('AI関数呼び出し', `AIが関数として「${name}」を呼び出しました（使える関数は search_food_db のみ。${isCmd ? '操作コマンド名を関数として呼んだ' : '存在しない関数'}）`,
+            : `「${name}」という関数はありません。使える関数は search_food_db と search_log のみです。記録・登録などの操作は、最終返答の末尾に \`\`\`json ブロックのコマンドとして出力してください。`;
+          logError('AI関数呼び出し', `AIが関数として「${name}」を呼び出しました（使える関数は search_food_db と search_log のみ。${isCmd ? '操作コマンド名を関数として呼んだ' : '存在しない関数'}）`,
             JSON.stringify(args || {}).slice(0, 1500));
         }
         // Geminiが付けた thoughtSignature は、functionCall と同じ part にそのまま戻す（欠けると「missing a thought_signature」の400になる）
@@ -7672,6 +8318,17 @@ JSONブロックは必ず \`\`\`json で始め \`\`\` で終わること。他�
           `依頼: ${text.slice(0, 200)}\nコマンド種別: ${types}\nAI返答: ${claimText.slice(0, 300)}\n実行結果: ${opLog.join(' / ').slice(0, 400)}`);
         if (claimActionDoneGuard(claimText)) notice = '\n\n⚠️ 実際にはデータは変更されていません（詳細はエラーログを確認してください）。';
       }
+      // 長い作業の分割実行: AIが continue（残りの作業）を付けていれば、データが変わっていて上限内・中断されていないときだけ自動で続ける
+      const cont = aiContinueNote(parsed);
+      if (cont) {
+        if (_aiAuto.cancel) notice += `\n\nℹ️ 中断しました。残り: ${cont}`;
+        else if (!changedAnything) notice += `\n\nℹ️ このレスポンスでデータが変わらなかったため、自動継続を止めました。残り: ${cont}`;
+        else if (_aiAuto.round >= AI_AUTO_MAX) notice += `\n\nℹ️ 自動継続の上限（${AI_AUTO_MAX}回）に達しました。残り: ${cont}\n続けるには「続けて」と送ってください。`;
+        else {
+          nextAuto = { __auto: true, round: _aiAuto.round + 1, remaining: cont, text: `【自動継続 ${_aiAuto.round + 1}/${AI_AUTO_MAX}】前の応答の続きを実行してください。残りの作業: ${cont}` };
+          notice += `\n\n⏭ 続きを自動で実行します（${_aiAuto.round + 1}/${AI_AUTO_MAX}）`;
+        }
+      }
       const replyText = (displayText ? displayText + '\n\n' : '') + opLog.join('\n') + notice;
       const msgDiv = appendAiMessage('ai', replyText);
       if (msgDiv && newFoods.length) {
@@ -7708,6 +8365,8 @@ JSONブロックは必ず \`\`\`json で始め \`\`\` で終わること。他�
     aiHistory.pop();
   }
 
+  if (nextAuto && !_aiAuto.cancel) return sendAiMessage(nextAuto);   // 続きを自動で依頼（入力欄は無効のまま）
+  document.querySelectorAll('.ai-auto-cancel').forEach(b => { b.disabled = true; });
   inp.disabled = false;
   btn.disabled = false;
   inp.focus();
@@ -7745,4 +8404,6 @@ renderExerciseItems();
 initStrengthUI();
 renderErrorLogPanel();
 renderAuthUI();
+bindSelection();
+loadAiBackups(); // 前回までのAIバックアップ
 initFirebase(); // Firebase設定がある場合に認証・同期を開始

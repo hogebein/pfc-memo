@@ -74,6 +74,18 @@ module.exports = async (req, res) => {
     ...(systemInstruction ? { systemInstruction } : {}),
     tools: [{
       functionDeclarations: [{
+        name: 'search_log',
+        description: '全期間の食事記録を検索する（読み取り専用）。コンテキストに載っていない古い記録を探す・数える・idを調べるときに使う。条件は1つ以上指定する。',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            query: { type: 'STRING', description: '食品名の一部（省略可。空白区切りはすべて含むもの）' },
+            from: { type: 'STRING', description: '開始日 YYYY-MM-DD（省略可）' },
+            to: { type: 'STRING', description: '終了日 YYYY-MM-DD（省略可）' },
+            meal: { type: 'STRING', description: '朝食・昼食・夕食・間食（省略可）' },
+          },
+        },
+      }, {
         name: 'search_food_db',
         description: 'ユーザーの内蔵食品データベースおよびカスタム食品DBを、食品名の一部で検索する。「〇〇は登録されている？」のような質問、栄養価が分からない食品の確認、記録追加の前の下調べに使う。',
         parameters: {
